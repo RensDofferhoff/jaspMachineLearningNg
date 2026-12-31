@@ -587,6 +587,127 @@ test_that("Layer 1: mlClassificationNeuralNetwork works in manual + GA modes & V
   jaspNg::expect_valid_document(res_opt$document)
 })
 
+test_that("Regression: mlClassificationNeuralNetwork aligns non-alphabetical target levels (Zebra/Alpha/Middle)", {
+  set.seed(42L)
+  n_per <- 30L
+  # First-seen row order (Middle, Zebra, Alpha) differs from both factor level
+  # order (Zebra, Alpha, Middle) and alphabetical order (Alpha, Middle, Zebra).
+  lvl_order <- c("Zebra", "Alpha", "Middle")
+  df_na <- data.frame(
+    cls3 = factor(rep(c("Middle", "Zebra", "Alpha"), each = n_per), levels = lvl_order),
+    f1   = c(stats::rnorm(n_per,  0.0, 0.4), stats::rnorm(n_per, -4.0, 0.4), stats::rnorm(n_per,  4.0, 0.4)),
+    f2   = c(stats::rnorm(n_per,  4.0, 0.4), stats::rnorm(n_per, -3.5, 0.4), stats::rnorm(n_per, -3.5, 0.4)),
+    f3   = c(stats::rnorm(n_per, -2.5, 0.4), stats::rnorm(n_per,  2.5, 0.4), stats::rnorm(n_per,  0.0, 0.4)),
+    stringsAsFactors = FALSE
+  )
+  td <- tempfile("ml2_nn_nonalpha_")
+  dir.create(td, recursive = TRUE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  ds_na <- jaspNg::jasp_test_dataset(df_na, dest_dir = td)
+
+  res_man <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlClassificationNeuralNetwork, ds_na,
+    options = list(
+      target = "cls3", predictors = list("f1", "f2", "f3"),
+      scaleVariables = TRUE, holdoutData = "holdoutManual", testDataManual = 0.2,
+      modelOptimization = "manual", layers = list(list(nodes = 3L)),
+      actfct = "sigmoid", algorithm = "rprop+", threshold = 0.5,
+      maxTrainingRepetitions = 10000L, setSeed = TRUE, seed = 42L,
+      confusionTable = TRUE, validationMeasures = TRUE, coefficientsTable = TRUE,
+      rocCurve = TRUE, networkGraph = TRUE, decisionBoundary = TRUE,
+      saveModel = TRUE, savedModelTitle = "NonAlpha NN Cls"
+    )
+  )
+  jaspNg::expect_valid_document(res_man$document)
+  jaspNg::expect_no_leaked_tokens(res_man$document, check_ids = TRUE)
+
+  # High test accuracy (was 0.0% when neuralnet sorted columns alphabetically)
+  sum_tbl <- .ml2_find_node(res_man$document, "model_summary", "table")
+  expect_gte(sum_tbl$rows[[1L]]$test_acc, 0.9)
+
+  # Confusion matrix preserves exact factor level order with diagonal dominance
+  cm_tbl <- .ml2_find_node(res_man$document, "confusion_table", "table")
+  expect_identical(vapply(cm_tbl$rows, `[[`, character(1L), "row_lbl"), lvl_order)
+  diag_sum <- cm_tbl$rows[[1L]]$c_1 + cm_tbl$rows[[2L]]$c_2 + cm_tbl$rows[[3L]]$c_3
+  tot_sum <- sum(vapply(cm_tbl$rows, function(r) r$c_1 + r$c_2 + r$c_3, numeric(1L)))
+  expect_gte(diag_sum / tot_sum, 0.9)
+
+  # Per-class AUC confirms probability columns are aligned with target_levels
+  vm_tbl <- .ml2_find_node(res_man$document, "validation_measures", "table")
+  auc_row <- Filter(function(r) identical(r$metric, "Area Under Curve (AUC)"), vm_tbl$rows)[[1L]]
+  expect_gte(auc_row$cls_1, 0.9)
+  expect_gte(auc_row$cls_2, 0.9)
+  expect_gte(auc_row$cls_3, 0.9)
+
+  # Network weights output labels match exact class display names (no y_cls_* leak)
+  w_tbl <- .ml2_find_node(res_man$document, "network_weights", "table")
+  out_nodes <- unique(vapply(
+    Filter(function(r) identical(r$to_layer, "output"), w_tbl$rows),
+    `[[`, character(1L), "to_node"
+  ))
+  expect_identical(out_nodes, lvl_order)
+  expect_false(any(grepl("y_cls_", out_nodes, fixed = TRUE)))
+
+  # Saved model bundle round-trip predicts each class centroid accurately
+  saved <- .ml2_find_output_dataset(res_man, "trained_model")
+  bundle <- jaspMachineLearningNg:::.ml_deserialize_model_dataset(as.data.frame(arrow::read_ipc_file(saved$path)))
+  expect_identical(bundle$target_levels, lvl_order)
+  centroids <- data.frame(
+    x1 = (c(-4.0,  4.0,  0.0) - bundle$scaling$centers[["x1"]]) / bundle$scaling$scales[["x1"]],
+    x2 = (c(-3.5, -3.5,  4.0) - bundle$scaling$centers[["x2"]]) / bundle$scaling$scales[["x2"]],
+    x3 = (c( 2.5,  0.0, -2.5) - bundle$scaling$centers[["x3"]]) / bundle$scaling$scales[["x3"]]
+  )
+  p_cent <- jaspMachineLearningNg:::.ml_predict_from_bundle(bundle, centroids)
+  expect_identical(as.character(p_cent$hard), lvl_order)
+  expect_identical(colnames(p_cent$soft), lvl_order)
+  expect_true(all(diag(p_cent$soft) > 0.75))
+
+  # 2D decision boundary predictor aligns non-alphabetical classes
+  df_2d <- data.frame(y = df_na$cls3, x1 = as.numeric(scale(df_na$f1)), x2 = as.numeric(scale(df_na$f2)))
+  set.seed(42L)
+  grd <- jaspMachineLearningNg:::.ml_fit_2d_boundary_grid(
+    df_2d, lvl_order, algorithm = "neuralNetwork",
+    hyper = list(structure = 3L, actfct = "sigmoid", threshold = 0.5, max_rep = 10000L),
+    grid_n = 15L
+  )
+  expect_false(is.null(grd))
+  expect_setequal(unique(grd$pred_class), lvl_order)
+  # Check nearest grid cell to each true class centroid has matching predicted class
+  for (lv in lvl_order) {
+    cx <- mean(df_2d$x1[df_2d$y == lv])
+    cy <- mean(df_2d$x2[df_2d$y == lv])
+    nearest <- which.min((grd$x - cx)^2 + (grd$y - cy)^2)
+    expect_identical(grd$pred_class[nearest], lv)
+  }
+
+  # GA optimized mode also aligns validation & test predictions on non-alphabetical levels
+  res_opt <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlClassificationNeuralNetwork, ds_na,
+    options = list(
+      target = "cls3", predictors = list("f1", "f2", "f3"),
+      scaleVariables = TRUE, modelOptimization = "optimized",
+      populationSize = 4L, maxGenerations = 2L, maxLayers = 1L, maxNodes = 3L,
+      threshold = 0.5, maxTrainingRepetitions = 10000L, setSeed = TRUE, seed = 42L
+    )
+  )
+  jaspNg::expect_valid_document(res_opt$document)
+  sum_opt <- .ml2_find_node(res_opt$document, "model_summary", "table")
+  expect_gte(sum_opt$rows[[1L]]$valid_acc, 0.85)
+  expect_gte(sum_opt$rows[[1L]]$test_acc, 0.85)
+
+  # Direct legacy factor-response neuralnet fallback in .ml_nn_cls_predict_probs()
+  set.seed(42L)
+  legacy_fit <- neuralnet::neuralnet(
+    y ~ x1 + x2, data = df_2d, hidden = 3L, threshold = 0.5, linear.output = FALSE
+  )
+  legacy_probs <- jaspMachineLearningNg:::.ml_nn_cls_predict_probs(
+    legacy_fit, df_2d[, c("x1", "x2"), drop = FALSE], target_levels = lvl_order
+  )
+  expect_identical(colnames(legacy_probs), lvl_order)
+  legacy_pred <- lvl_order[max.col(legacy_probs, ties.method = "first")]
+  expect_gte(mean(legacy_pred == as.character(df_2d$y)), 0.9)
+})
+
 test_that("Layer 1: mlClassificationRandomForest matches randomForest + emits all plots & outputs", {
   df3 <- .ml2_multiclass_df()
   td <- tempfile("ml2_rf_")

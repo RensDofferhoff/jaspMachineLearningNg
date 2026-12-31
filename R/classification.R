@@ -431,14 +431,18 @@
           target_levels[ifelse(is.finite(p1) & p1 >= 0.5, 2L, 1L)]
         } else {
           fit2 <- .ml_quiet(VGAM::vglm(form2_int, data = df_2d, family = VGAM::multinomial()))
-          pr <- .ml_quiet(VGAM::predictvglm(fit2, newdata = grid_in, type = "response"))
+          pr <- .ml_align_prob_matrix(
+            .ml_quiet(VGAM::predictvglm(fit2, newdata = grid_in, type = "response")),
+            nrow(grid_in), target_levels
+          )
           target_levels[max.col(pr, ties.method = "first")]
         }
       },
       "neuralNetwork" = {
         act_fn <- .ml_nn_act_fn(hyper$actfct %||% "sigmoid")
+        nn_enc2 <- .ml_nn_cls_encode(df_2d, c(s1, s2), target_levels)
         fit2 <- .ml_quiet(neuralnet::neuralnet(
-          formula = form2, data = df_2d,
+          formula = nn_enc2$formula, data = nn_enc2$df,
           hidden = as.integer(hyper$structure %||% 1L),
           learningrate = as.numeric(hyper$learning_rate %||% 0.05),
           threshold = as.numeric(hyper$threshold %||% 1),
@@ -446,7 +450,7 @@
           rep = 1L, algorithm = hyper$algorithm %||% "rprop+",
           err.fct = "sse", act.fct = act_fn, linear.output = FALSE
         ))
-        pr <- stats::predict(fit2, newdata = grid_in)
+        pr <- .ml_nn_cls_predict_probs(fit2, grid_in, target_levels)
         target_levels[max.col(pr, ties.method = "first")]
       }
     )
@@ -2625,13 +2629,13 @@ mlClassificationNeuralNetworkOptions <- do.call(jaspNg::jasp_options, c(
         test_df <- df[sp$test_idx, , drop = FALSE]
         valid_df <- if (identical(model_optimization, "optimized")) df[sp$valid_idx, , drop = FALSE] else NULL
 
-        form <- .ml_reg_make_formula(prep$predictor_safes, intercept = TRUE)
+        nn_enc <- .ml_nn_cls_encode(train_df, prep$predictor_safes, tlvls)
         act_fn <- .ml_nn_act_fn(actfct_name)
 
         fit_one <- function(hidden_vec) {
           .ml_quiet(neuralnet::neuralnet(
-            formula       = form,
-            data          = train_df,
+            formula       = nn_enc$formula,
+            data          = nn_enc$df,
             hidden        = as.integer(hidden_vec),
             learningrate  = learning_rate,
             threshold     = threshold,
@@ -2674,8 +2678,8 @@ mlClassificationNeuralNetworkOptions <- do.call(jaspNg::jasp_options, c(
             for (i in seq_along(population)) {
               f_i <- tryCatch(fit_one(population[[i]]$structure), error = function(e) NULL)
               if (!is.null(f_i) && !is.null(f_i$result.matrix)) {
-                vp_mat <- tryCatch(stats::predict(f_i, newdata = valid_df), error = function(e) NULL)
-                tp_mat <- tryCatch(stats::predict(f_i, newdata = train_df), error = function(e) NULL)
+                vp_mat <- tryCatch(.ml_nn_cls_predict_probs(f_i, valid_df[, prep$predictor_safes, drop = FALSE], tlvls), error = function(e) NULL)
+                tp_mat <- tryCatch(.ml_nn_cls_predict_probs(f_i, train_df[, prep$predictor_safes, drop = FALSE], tlvls), error = function(e) NULL)
                 if (!is.null(vp_mat) && all(is.finite(vp_mat))) {
                   vp <- tlvls[max.col(vp_mat, ties.method = "first")]
                   v_accs[i] <- .ml_cls_accuracy(valid_df$y, vp)
@@ -2729,22 +2733,27 @@ mlClassificationNeuralNetworkOptions <- do.call(jaspNg::jasp_options, c(
               "Final neural network did not converge within %d training repetitions.", as.integer(max_rep)
             )))
           }
-          vp_mat <- stats::predict(fit, newdata = valid_df)
+          vp_mat <- .ml_nn_cls_predict_probs(fit, valid_df[, prep$predictor_safes, drop = FALSE], tlvls)
           valid_acc <- .ml_cls_accuracy(valid_df$y, tlvls[max.col(vp_mat, ties.method = "first")])
         }
 
-        all_probs <- .ml_align_prob_matrix(stats::predict(fit, newdata = df), nrow(df), tlvls)
+        all_probs <- .ml_nn_cls_predict_probs(fit, df[, prep$predictor_safes, drop = FALSE], tlvls)
         all_pred <- factor(tlvls[max.col(all_probs, ties.method = "first")], levels = tlvls)
         test_probs <- all_probs[sp$test_idx, , drop = FALSE]
         test_pred <- all_pred[sp$test_idx]
 
         # Disambiguate output node keys if any class name matches a predictor display name
-        out_labels <- if (any(tlvls %in% prep$predictor_displays)) {
-          stats::setNames(sprintf("%s: %s", prep$target_display, tlvls), tlvls)
+        out_display <- stats::setNames(tlvls, nn_enc$y_cols)
+        out_keys <- if (any(tlvls %in% prep$predictor_displays)) {
+          sprintf("%s: %s", prep$target_display, tlvls)
         } else {
-          stats::setNames(tlvls, tlvls)
+          tlvls
         }
-        w_df <- .ml_parse_nn_weights(fit, structure, prep$safe_to_display, output_labels = out_labels)
+        out_labels <- stats::setNames(out_keys, nn_enc$y_cols)
+        w_df <- .ml_parse_nn_weights(
+          fit, structure, prep$safe_to_display,
+          output_labels = out_labels, output_display = out_display
+        )
         clean_fit <- .ml_clean_model_for_export(fit)
 
         list(
@@ -2877,7 +2886,7 @@ mlClassificationNeuralNetwork <- jaspNg::jasp_analysis(
   .ml_cls_emit_common_outputs(
     report = report, data = data, opts = opts, fit_res = res, prep = prep,
     algorithm = "neuralNetwork", model_type_label = "Neural network",
-    meta = list(structure = res$structure, actfct = opts$actfct),
+    meta = list(structure = res$structure, actfct = opts$actfct, response_levels = prep$target_levels),
     boundary_hyper = b_hyper
   )
 

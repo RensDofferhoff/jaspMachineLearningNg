@@ -538,6 +538,57 @@
   mat
 }
 
+.ml_nn_cls_encode <- function(df, predictor_safes, target_levels) {
+  y_cols <- sprintf("y_cls_%d", seq_along(target_levels))
+  y_chr <- as.character(df$y)
+  out_df <- as.data.frame(df[, predictor_safes, drop = FALSE])
+  for (j in seq_along(target_levels)) {
+    out_df[[y_cols[j]]] <- as.numeric(y_chr == target_levels[j])
+  }
+  form <- stats::as.formula(
+    sprintf("%s ~ %s", paste(y_cols, collapse = " + "), paste(predictor_safes, collapse = " + ")),
+    env = baseenv()
+  )
+  list(df = out_df, formula = form, y_cols = y_cols)
+}
+
+.ml_nn_cls_predict_probs <- function(model, x_df, target_levels, meta = list()) {
+  x_df <- as.data.frame(x_df)
+  n_rows <- nrow(x_df)
+  vars <- model$model.list$variables
+  x_in <- if (!is.null(vars) && all(vars %in% colnames(x_df))) {
+    x_df[, vars, drop = FALSE]
+  } else {
+    x_df
+  }
+  m <- stats::predict(model, newdata = x_in)
+  if (is.null(dim(m))) {
+    m <- matrix(as.numeric(m), nrow = n_rows, byrow = TRUE)
+  }
+  resp_cols <- as.character(model$model.list$response %||% character(0))
+  # Map neuralnet output columns to class labels cleanly:
+  # 1. Explicit metadata response_levels (when length matches ncol(m))
+  # 2. Explicit one-hot columns y_cls_1..y_cls_K ordered by target_levels
+  # 3. Fallback for legacy/direct factor-response neuralnet fits where CRAN
+  #    neuralnet::neuralnet() builds columns via model.matrix(~response[, 1] - 1)
+  #    in levels(factor(resp_cols)) sorted order despite mislabeling model.list$response
+  if (!is.null(meta$response_levels) && length(meta$response_levels) == ncol(m)) {
+    colnames(m) <- as.character(meta$response_levels)
+  } else if (length(resp_cols) == ncol(m) && all(grepl("^y_cls_[0-9]+$", resp_cols))) {
+    idx <- as.integer(sub("^y_cls_", "", resp_cols))
+    if (all(!is.na(idx) & idx >= 1L & idx <= length(target_levels))) {
+      colnames(m) <- target_levels[idx]
+    } else if (ncol(m) == length(target_levels)) {
+      colnames(m) <- target_levels
+    }
+  } else if (length(resp_cols) == ncol(m) && all(resp_cols %in% target_levels)) {
+    colnames(m) <- levels(factor(resp_cols))
+  } else if (ncol(m) == length(target_levels)) {
+    colnames(m) <- target_levels
+  }
+  .ml_align_prob_matrix(m, n_rows = n_rows, target_levels = target_levels)
+}
+
 .ml_align_prob_matrix <- function(mat, n_rows, target_levels) {
   if (is.null(mat)) {
     out <- matrix(NA_real_, nrow = n_rows, ncol = length(target_levels))
@@ -608,10 +659,7 @@
       m
     },
     "neuralNetwork" = {
-      m <- stats::predict(model, newdata = x_df)
-      if (is.null(dim(m))) m <- matrix(as.numeric(m), nrow = n_rows, byrow = TRUE)
-      colnames(m) <- target_levels
-      m
+      .ml_nn_cls_predict_probs(model, x_df, target_levels = target_levels, meta = meta)
     },
     "randomForest" = stats::predict(model, newdata = x_df, type = "prob"),
     "svm" = {
@@ -1091,7 +1139,8 @@
 }
 
 .ml_parse_nn_weights <- function(fit, structure, safe_to_display,
-                                 target_display = NULL, output_labels = NULL) {
+                                 target_display = NULL, output_labels = NULL,
+                                 output_display = NULL) {
   rmat <- fit$result.matrix
   if (is.null(rmat) || nrow(rmat) == 0L) {
     return(data.frame(
@@ -1127,8 +1176,12 @@
       dl <- L + 1L
       to_layer[i] <- "output"
       if (!is.null(output_labels)) {
-        to_node[i] <- rt
-        to_key[i]  <- if (rt %in% names(output_labels)) unname(output_labels[[rt]]) else rt
+        to_node[i] <- if (!is.null(output_display) && rt %in% names(output_display)) {
+          unname(output_display[[rt]])
+        } else {
+          rt
+        }
+        to_key[i]  <- if (rt %in% names(output_labels)) unname(output_labels[[rt]]) else to_node[i]
       } else {
         to_node[i] <- if (rt %in% names(safe_to_display)) unname(safe_to_display[[rt]]) else target_display
         to_key[i]  <- to_node[i]
