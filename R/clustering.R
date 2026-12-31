@@ -175,26 +175,19 @@
     u_cl <- unique(cl_vals)
     m_names <- c("Maximum diameter", "Minimum separation", "Pearson's \u03B3",
                  "Dunn index", "Entropy", "Calinski-Harabasz index")
+    m_keys <- c("max.diameter", "min.separation", "pearsongamma", "dunn", "entropy", "ch")
     if (length(u_cl) >= 2L) {
       d_euc <- stats::dist(prep$mat)
-      # fpc::cluster.stats expects positive integer cluster IDs when sepwithnoise = FALSE;
-      # shift density-based 0 noise points to max+1 only if needed so fpc computes cleanly
       cl_for_fpc <- if (any(cl_vals == 0L)) cl_vals + 1L else cl_vals
       cs <- .ml_quiet(fpc::cluster.stats(d_euc, cl_for_fpc, silhouette = FALSE, sepindex = FALSE, sepwithnoise = FALSE))
-      m_vals <- c(
-        .ml_scalar_num(cs[["max.diameter"]]),
-        .ml_scalar_num(cs[["min.separation"]]),
-        .ml_scalar_num(cs[["pearsongamma"]]),
-        .ml_scalar_num(cs[["dunn"]]),
-        .ml_scalar_num(cs[["entropy"]]),
-        .ml_scalar_num(cs[["ch"]])
-      )
+      m_rows <- lapply(seq_along(m_names), function(i) {
+        list(metric = m_names[i], value = jaspNg::jasp_cell_num(cs[[m_keys[i]]]))
+      })
       m_fn <- c("All metrics are based on the Euclidean distance.")
     } else {
-      m_vals <- rep(NA_real_, length(m_names))
+      m_rows <- lapply(m_names, function(nm) list(metric = nm, value = NULL))
       m_fn <- c("Evaluation metrics cannot be computed when there is only 1 cluster.")
     }
-    m_rows <- lapply(seq_along(m_names), function(i) list(metric = m_names[i], value = m_vals[i]))
     report$table(
       id = "validation_measures", title = "Model Performance Metrics",
       columns = list(
@@ -346,13 +339,13 @@
   # 10. Declarative output columns
   if (isTRUE(opts$add_predictions) && nzchar(trimws(opts$predictions_column))) {
     u_lvls <- as.character(sort(unique(as.integer(res$pred_values))))
-    .ml_emit_output_column(
+    jaspNg::jasp_emit_output_column(
       report      = report,
-      target_ds   = data,
+      target      = data,
       key         = "predictions",
       name        = opts$predictions_column,
       values      = factor(as.character(res$pred_values), levels = u_lvls),
-      row_ids     = prep$complete_row_ids,
+      row_ids     = as.integer(prep$complete_row_ids),
       column_type = "nominal",
       levels      = u_lvls,
       description = sprintf("Cluster membership (%s)", title)
@@ -438,7 +431,7 @@ mlClusteringDensityBasedOptions <- do.call(jaspNg::jasp_options, c(
 
 .ml_clust_dbscan_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, predictor_cols, scale_vars, eps, min_pts, distance_type) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_clustering_data(data_view, predictor_cols, scale_vars = scale_vars)
       if (!isTRUE(prep$ready)) return(list(error = prep$error))
       mat <- prep$mat
@@ -600,7 +593,7 @@ mlClusteringFuzzyCMeansOptions <- do.call(jaspNg::jasp_options, c(
 .ml_clust_cmeans_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, predictor_cols, scale_vars, set_seed, seed,
            model_optimization, manual_k, opt_method, max_k, max_iter, fuzziness) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_clustering_data(data_view, predictor_cols, scale_vars = scale_vars)
       if (!isTRUE(prep$ready)) return(list(error = prep$error))
       mat <- prep$mat
@@ -729,7 +722,7 @@ mlClusteringHierarchicalOptions <- do.call(jaspNg::jasp_options, c(
 .ml_clust_hclust_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, predictor_cols, scale_vars, distance_type, linkage_opt,
            model_optimization, manual_k, opt_method, max_k) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_clustering_data(data_view, predictor_cols, scale_vars = scale_vars)
       if (!isTRUE(prep$ready)) return(list(error = prep$error))
       mat <- prep$mat
@@ -913,7 +906,7 @@ mlClusteringModelBasedOptions <- do.call(jaspNg::jasp_options, c(
 .ml_clust_mclust_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, predictor_cols, scale_vars, set_seed, seed,
            model_name, max_iter, model_optimization, manual_k, opt_method, max_k) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_clustering_data(data_view, predictor_cols, scale_vars = scale_vars)
       if (!isTRUE(prep$ready)) return(list(error = prep$error))
       mat <- prep$mat
@@ -1086,7 +1079,7 @@ mlClusteringModelBased <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("component", "", "string"),
           jaspNg::jasp_col("prob", "Mixing probability", "number")
         ),
-        rows = lapply(seq_len(k_cl), function(i) list(component = sprintf("Component %d", i), prob = as.numeric(params$pro[i])))
+        rows = data.frame(component = sprintf("Component %d", seq_len(k_cl)), prob = as.numeric(params$pro[seq_len(k_cl)]), stringsAsFactors = FALSE)
       )
     }
 
@@ -1095,30 +1088,28 @@ mlClusteringModelBased <- jaspNg::jasp_analysis(
         list(jaspNg::jasp_col("component", "", "string")),
         lapply(seq_along(f_disp), function(j) jaspNg::jasp_col(sprintf("f_%d", j), f_disp[j], "number"))
       )
-      m_rows <- lapply(seq_len(k_cl), function(i) {
-        r <- list(component = sprintf("Component %d", i))
-        for (j in seq_along(f_disp)) r[[sprintf("f_%d", j)]] <- as.numeric(params$mean[j, i])
-        r
-      })
-      p_rep$table(id = "params_means", title = "Means", columns = m_cols, rows = m_rows)
+      m_df <- cbind(
+        data.frame(component = sprintf("Component %d", seq_len(k_cl)), stringsAsFactors = FALSE),
+        stats::setNames(as.data.frame(t(params$mean[, seq_len(k_cl), drop = FALSE])), sprintf("f_%d", seq_along(f_disp)))
+      )
+      p_rep$table(id = "params_means", title = "Means", columns = m_cols, rows = m_df)
     }
 
     if (!is.null(params$variance$sigma)) {
       sig <- params$variance$sigma
+      s_cols <- c(
+        list(jaspNg::jasp_col("predictor", "", "string")),
+        lapply(seq_along(f_disp), function(j) jaspNg::jasp_col(sprintf("f_%d", j), f_disp[j], "number"))
+      )
       for (i in seq_len(dim(sig)[3L])) {
-        s_cols <- c(
-          list(jaspNg::jasp_col("predictor", "", "string")),
-          lapply(seq_along(f_disp), function(j) jaspNg::jasp_col(sprintf("f_%d", j), f_disp[j], "number"))
+        s_df <- cbind(
+          data.frame(predictor = f_disp, stringsAsFactors = FALSE),
+          stats::setNames(as.data.frame(sig[, , i, drop = TRUE]), sprintf("f_%d", seq_along(f_disp)))
         )
-        s_rows <- lapply(seq_along(f_disp), function(r_i) {
-          r <- list(predictor = f_disp[r_i])
-          for (c_i in seq_along(f_disp)) r[[sprintf("f_%d", c_i)]] <- as.numeric(sig[r_i, c_i, i])
-          r
-        })
         p_rep$table(
           id = sprintf("params_cov_%d", i),
           title = sprintf("Covariance Matrix for Component %d", i),
-          columns = s_cols, rows = s_rows
+          columns = s_cols, rows = s_df
         )
       }
     }
@@ -1132,7 +1123,7 @@ mlClusteringModelBased <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("component", "", "string"),
           jaspNg::jasp_col("scale", "Scale", "number")
         ),
-        rows = lapply(seq_len(k_cl), function(i) list(component = sprintf("Component %d", i), scale = sc[i]))
+        rows = data.frame(component = sprintf("Component %d", seq_len(k_cl)), scale = sc[seq_len(k_cl)], stringsAsFactors = FALSE)
       )
     }
 
@@ -1142,14 +1133,12 @@ mlClusteringModelBased <- jaspNg::jasp_analysis(
         list(jaspNg::jasp_col("component", "", "string")),
         lapply(seq_along(f_disp), function(j) jaspNg::jasp_col(sprintf("f_%d", j), f_disp[j], "number"))
       )
-      sh_rows <- lapply(seq_len(k_cl), function(i) {
-        r <- list(component = sprintf("Component %d", i))
-        for (j in seq_along(f_disp)) {
-          r[[sprintf("f_%d", j)]] <- if (is.matrix(sh)) as.numeric(sh[j, i]) else as.numeric(sh[j])
-        }
-        r
-      })
-      p_rep$table(id = "params_shape", title = "Shape of the Covariance Matrix", columns = sh_cols, rows = sh_rows)
+      sh_mat <- if (is.matrix(sh)) t(sh[, seq_len(k_cl), drop = FALSE]) else matrix(rep(as.numeric(sh), each = k_cl), nrow = k_cl)
+      sh_df <- cbind(
+        data.frame(component = sprintf("Component %d", seq_len(k_cl)), stringsAsFactors = FALSE),
+        stats::setNames(as.data.frame(sh_mat), sprintf("f_%d", seq_along(f_disp)))
+      )
+      p_rep$table(id = "params_shape", title = "Shape of the Covariance Matrix", columns = sh_cols, rows = sh_df)
     }
 
     report$section(id = "estimated_model_parameters", title = "Estimated Model Parameters",
@@ -1201,7 +1190,7 @@ mlClusteringKMeansOptions <- do.call(jaspNg::jasp_options, c(
   function(data_view, predictor_cols, scale_vars, set_seed, seed,
            centers_type, algorithm, distance, max_iter, n_start,
            model_optimization, manual_k, opt_method, max_k) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_clustering_data(data_view, predictor_cols, scale_vars = scale_vars)
       if (!isTRUE(prep$ready)) return(list(error = prep$error))
       mat <- prep$mat
@@ -1333,7 +1322,7 @@ mlClusteringRandomForestOptions <- do.call(jaspNg::jasp_options, c(
 .ml_clust_rf_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, predictor_cols, scale_vars, set_seed, seed,
            n_trees, model_optimization, manual_k, opt_method, max_k) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_clustering_data(data_view, predictor_cols, scale_vars = scale_vars)
       if (!isTRUE(prep$ready)) return(list(error = prep$error))
       mat <- prep$mat
@@ -1473,12 +1462,6 @@ mlClusteringRandomForest <- jaspNg::jasp_analysis(
   # Feature Importance (Mean decrease in Gini Index)
   if (isTRUE(opts$feature_importance_table) && !is.null(res$var_imp) && nrow(res$var_imp) > 0L) {
     vi <- res$var_imp
-    vi_rows <- lapply(seq_len(nrow(vi)), function(i) {
-      list(
-        variable = unname(prep$safe_to_display[[vi$safe_var[i]]] %||% vi$safe_var[i]),
-        measure  = as.numeric(vi$gini[i])
-      )
-    })
     report$table(
       id = "feature_importance",
       title = "Feature Importance",
@@ -1486,7 +1469,11 @@ mlClusteringRandomForest <- jaspNg::jasp_analysis(
         jaspNg::jasp_col("variable", "", "string"),
         jaspNg::jasp_col("measure", "Mean decrease in Gini Index", "number")
       ),
-      rows = vi_rows
+      rows = data.frame(
+        variable = vapply(vi$safe_var, function(sv) unname(prep$safe_to_display[[sv]] %||% sv), character(1L), USE.NAMES = FALSE),
+        measure  = as.numeric(vi$gini),
+        stringsAsFactors = FALSE
+      )
     )
   }
 

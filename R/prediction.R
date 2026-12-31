@@ -5,28 +5,21 @@
 
 #' Options schema for Prediction (`mlPrediction`).
 #' @export
-mlPredictionOptions <- jaspNg::jasp_options(
-  predictors                 = jaspNg::opt_vars(default = character(0)),
-  predictions_table          = jaspNg::opt_bool(default = TRUE, alias = "predictionsTable"),
-  from_index                 = jaspNg::opt_int(default = 1L, min = 1L, alias = "fromIndex"),
-  to_index                   = jaspNg::opt_int(default = 20L, min = 1L, alias = "toIndex"),
-  predictions_table_features = jaspNg::opt_bool(default = FALSE, alias = "predictionsTableFeatures"),
-  table_shap                 = jaspNg::opt_bool(default = FALSE, alias = "tableShap"),
-  # Shared ExportResults.qml controls
-  add_predictions            = jaspNg::opt_bool(default = FALSE, alias = "addPredictions"),
-  predictions_column         = jaspNg::opt_string(default = "", alias = "predictionsColumn"),
-  add_probabilities          = jaspNg::opt_bool(default = FALSE, alias = "addProbabilities"),
-  add_soft_memberships       = jaspNg::opt_bool(default = FALSE, alias = "addSoftMemberships"),
-  soft_memberships_column    = jaspNg::opt_string(default = "", alias = "softMembershipsColumn"),
-  add_tsne_coordinates       = jaspNg::opt_bool(default = FALSE, alias = "addTsneCoordinates"),
-  tsne_coordinates_column    = jaspNg::opt_string(default = "", alias = "tsneCoordinatesColumn"),
-  save_model                 = jaspNg::opt_bool(default = FALSE, alias = "saveModel"),
-  saved_model_title          = jaspNg::opt_string(default = "Trained ML Model", alias = "savedModelTitle")
-)
+mlPredictionOptions <- do.call(jaspNg::jasp_options, c(
+  list(
+    predictors                 = jaspNg::opt_vars(default = character(0)),
+    predictions_table          = jaspNg::opt_bool(default = TRUE, alias = "predictionsTable"),
+    from_index                 = jaspNg::opt_int(default = 1L, min = 1L, alias = "fromIndex"),
+    to_index                   = jaspNg::opt_int(default = 20L, min = 1L, alias = "toIndex"),
+    predictions_table_features = jaspNg::opt_bool(default = FALSE, alias = "predictionsTableFeatures"),
+    table_shap                 = jaspNg::opt_bool(default = FALSE, alias = "tableShap")
+  ),
+  .ml_export_common_opt_fields()
+))
 
 .ml_prediction_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, model_view, matched_orig_cols, matched_safes) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       bundle <- tryCatch(.ml_deserialize_model_dataset(model_view), error = function(e) e)
       if (inherits(bundle, "error")) {
         return(list(error = sprintf("Failed to read trained model dataset: %s", conditionMessage(bundle))))
@@ -62,8 +55,11 @@ mlPredictionOptions <- jaspNg::jasp_options(
           work_raw[[sv]] <- fac_val
           work_scaled[[sv]] <- fac_val
         } else {
-          nc <- .ml_coerce_numeric(raw_col, disp, allow_ordinal_labels = TRUE)
-          if (!is.null(nc$error)) return(list(error = nc$error))
+          nc <- jaspNg::jasp_coerce_numeric(
+            raw_col, label = disp,
+            allow_ordinal_labels = TRUE, allow_na = TRUE, allow_inf = TRUE, error_mode = "list"
+          )
+          if (!isTRUE(nc$ok)) return(list(error = nc$error))
           v <- nc$value
           work_raw[[sv]] <- v
           if (!is.null(bundle$scaling) && sv %in% names(bundle$scaling$centers)) {
@@ -115,49 +111,49 @@ mlPredictionOptions <- jaspNg::jasp_options(
 
   if (identical(alg, "knn") && !is.null(meta$k)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("nn", "Nearest Neighbors", "int")
-    row$nn <- as.integer(meta$k)
+    row$nn <- jaspNg::jasp_cell_int(meta$k)
   } else if (identical(alg, "lda") && !is.null(meta$n_ld)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("ld", "Linear Discriminants", "int")
-    row$ld <- as.integer(meta$n_ld)
+    row$ld <- jaspNg::jasp_cell_int(meta$n_ld)
   } else if (identical(alg, "boosting")) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("trees", "Trees", "int")
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("shrinkage", "Shrinkage", "number")
-    row$trees <- as.integer(meta$n_trees %||% NA_integer_)
-    row$shrinkage <- as.numeric(meta$shrinkage %||% NA_real_)
+    row$trees <- jaspNg::jasp_cell_int(meta$n_trees)
+    row$shrinkage <- jaspNg::jasp_cell_num(meta$shrinkage)
   } else if (identical(alg, "randomForest")) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("trees", "Trees", "int")
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("mtry", "Features per split", "int")
-    row$trees <- as.integer(meta$n_trees %||% NA_integer_)
-    row$mtry <- as.integer(meta$mtry %||% NA_integer_)
+    row$trees <- jaspNg::jasp_cell_int(meta$n_trees)
+    row$mtry <- jaspNg::jasp_cell_int(meta$mtry)
   } else if (identical(alg, "regularized") && !is.null(meta$lambda)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("lambda", "\u03BB", "number")
-    row$lambda <- as.numeric(meta$lambda)
+    row$lambda <- jaspNg::jasp_cell_num(meta$lambda)
   } else if (identical(alg, "logistic")) {
     cap1 <- function(s) paste0(toupper(substr(s, 1L, 1L)), substr(s, 2L, nchar(s)))
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("family", "Family", "string")
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("link", "Link", "string")
-    row$family <- cap1(as.character(meta$family %||% "binomial"))
-    row$link <- cap1(as.character(meta$link %||% "logit"))
+    row$family <- jaspNg::jasp_cell_str(cap1(as.character(meta$family %||% "binomial")))
+    row$link <- jaspNg::jasp_cell_str(cap1(as.character(meta$link %||% "logit")))
   } else if (identical(alg, "decisionTree") && !is.null(meta$penalty)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("penalty", "Complexity penalty", "number")
-    row$penalty <- as.numeric(meta$penalty)
+    row$penalty <- jaspNg::jasp_cell_num(meta$penalty)
   } else if (identical(alg, "svm") && !is.null(meta$cost)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("cost", "Violation cost", "number")
-    row$cost <- as.numeric(meta$cost)
+    row$cost <- jaspNg::jasp_cell_num(meta$cost)
   } else if (identical(alg, "naiveBayes") && !is.null(meta$laplace)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("smoothing", "Smoothing", "number")
-    row$smoothing <- as.numeric(meta$laplace)
+    row$smoothing <- jaspNg::jasp_cell_num(meta$laplace)
   } else if (identical(alg, "neuralNetwork") && !is.null(meta$structure)) {
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("layers", "Hidden Layers", "int")
     cols[[length(cols) + 1L]] <- jaspNg::jasp_col("nodes", "Nodes", "int")
-    row$layers <- as.integer(length(meta$structure))
-    row$nodes <- as.integer(sum(meta$structure))
+    row$layers <- jaspNg::jasp_cell_int(length(meta$structure))
+    row$nodes <- jaspNg::jasp_cell_int(sum(meta$structure))
   }
 
   cols[[length(cols) + 1L]] <- jaspNg::jasp_col("ntrain", "n(Train)", "int")
   cols[[length(cols) + 1L]] <- jaspNg::jasp_col("nnew",   "n(New)",   "int")
-  row$ntrain <- as.integer(bundle$n_train %||% NA_integer_)
-  row$nnew   <- if (!is.null(n_new)) as.integer(n_new) else NA_integer_
+  row$ntrain <- jaspNg::jasp_cell_int(bundle$n_train)
+  row$nnew   <- jaspNg::jasp_cell_int(n_new)
 
   fns <- c(
     if (is.null(bundle$scaling)) {
@@ -197,8 +193,8 @@ mlPrediction <- jaspNg::jasp_analysis(
 ) %jasp% function(datasets, opts) {
   report <- jaspNg::jasp_report()
 
-  primary_ds <- datasets$data %||% if (length(datasets) >= 1L) datasets[[1L]] else NULL
-  model_ds <- datasets$trainedModel
+  primary_ds <- jaspNg::jasp_resolve_dataset(datasets, slot = "data", index = 1L, fallback_first = TRUE)
+  model_ds <- jaspNg::jasp_resolve_dataset(datasets, slot = "trainedModel")
 
   if (is.null(model_ds)) {
     report$callout(
@@ -311,20 +307,18 @@ mlPrediction <- jaspNg::jasp_analysis(
         )
       }
     }
-    p_rows <- lapply(idx_seq, function(k) {
-      r <- list(
-        row  = as.integer(k),
-        pred = if (is_cls) as.character(res$hard[k]) else as.numeric(res$hard[k])
-      )
-      if (isTRUE(opts$predictions_table_features)) {
-        for (sv in matched_safes) {
-          v <- res$raw_features[[sv]][k]
-          r[[sv]] <- if (is.factor(v) || is.character(v)) as.character(v) else as.numeric(v)
-        }
+    p_df <- data.frame(
+      row  = as.integer(idx_seq),
+      pred = if (is_cls) as.character(res$hard[idx_seq]) else as.numeric(res$hard[idx_seq]),
+      stringsAsFactors = FALSE
+    )
+    if (isTRUE(opts$predictions_table_features)) {
+      for (sv in matched_safes) {
+        v <- res$raw_features[[sv]][idx_seq]
+        p_df[[sv]] <- if (is.factor(v) || is.character(v)) as.character(v) else as.numeric(v)
       }
-      r
-    })
-    report$table(id = "predictions_table", title = "Predictions for New Data", columns = p_cols, rows = p_rows)
+    }
+    report$table(id = "predictions_table", title = "Predictions for New Data", columns = p_cols, rows = p_df)
   }
 
   # 3. Additive Explanations (SHAP) Table for New Cases
@@ -378,13 +372,13 @@ mlPrediction <- jaspNg::jasp_analysis(
     col_nm <- trimws(opts$predictions_column)
     if (is_cls) {
       tlvls <- as.character(bundle$target_levels)
-      .ml_emit_output_column(
+      jaspNg::jasp_emit_output_column(
         report      = report,
-        target_ds   = primary_ds,
+        target      = primary_ds,
         key         = "predictions",
         name        = col_nm,
         values      = factor(as.character(res$hard), levels = tlvls),
-        row_ids     = res$complete_row_ids,
+        row_ids     = as.integer(res$complete_row_ids),
         column_type = "nominal",
         levels      = tlvls,
         description = sprintf("Predicted %s (%s)", bundle$target_display, bundle$model_type_label)
@@ -393,26 +387,27 @@ mlPrediction <- jaspNg::jasp_analysis(
         soft_mat <- as.matrix(res$soft)
         for (j in seq_along(tlvls)) {
           cls_nm <- tlvls[j]
-          .ml_emit_output_column(
+          jaspNg::jasp_emit_output_column(
             report      = report,
-            target_ds   = primary_ds,
+            target      = primary_ds,
             key         = sprintf("prob_%d", j),
-            name        = sprintf("%s_%s", col_nm, cls_nm),
+            name        = cls_nm,
+            prefix      = col_nm,
             values      = as.numeric(soft_mat[, j]),
-            row_ids     = res$complete_row_ids,
+            row_ids     = as.integer(res$complete_row_ids),
             column_type = "scale",
             description = sprintf("Predicted probability for class '%s' (%s)", cls_nm, bundle$model_type_label)
           )
         }
       }
     } else {
-      .ml_emit_output_column(
+      jaspNg::jasp_emit_output_column(
         report      = report,
-        target_ds   = primary_ds,
+        target      = primary_ds,
         key         = "predictions",
         name        = col_nm,
         values      = as.numeric(res$hard),
-        row_ids     = res$complete_row_ids,
+        row_ids     = as.integer(res$complete_row_ids),
         column_type = "scale",
         description = sprintf("Predicted %s (%s)", bundle$target_display, bundle$model_type_label)
       )

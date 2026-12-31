@@ -458,7 +458,7 @@
 
 .ml_cls_boundary_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(df_num, target_levels, num_safes, algorithm, hyper, set_seed, seed) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       jaspNg::jasp_with_optional_seed(set_seed, seed, {
         l <- min(length(num_safes), 4L)
         grid_n <- if (l == 2L) 32L else 22L
@@ -696,7 +696,7 @@
                      content = "ROC curves could not be computed because the test set contains fewer than 2 observed classes.",
                      level = "info", title = "ROC Curves Plot")
     } else {
-      p_roc <- .ml_plot_roc_curves(roc_info$roc_df, target_label = prep$target_display)
+      p_roc <- .ml_plot_roc_curves(roc_info$roc_df, target_label = prep$target_display, auc = roc_info$auc)
       report$plot(id = "roc_curve_plot", title = "ROC Curves Plot",
                   spec_or_chart = p_roc, width = 460L, height = 340L)
     }
@@ -727,13 +727,13 @@
   # 10. Declarative output columns (hard predictions, optional probabilities, test indicator)
   if (isTRUE(opts$add_predictions) && nzchar(trimws(opts$predictions_column))) {
     pred_col_name <- trimws(opts$predictions_column)
-    .ml_emit_output_column(
+    jaspNg::jasp_emit_output_column(
       report      = report,
-      target_ds   = data,
+      target      = data,
       key         = "predictions",
       name        = pred_col_name,
       values      = factor(as.character(fit_res$all_pred), levels = prep$target_levels),
-      row_ids     = prep$complete_row_ids,
+      row_ids     = as.integer(prep$complete_row_ids),
       column_type = "nominal",
       levels      = prep$target_levels,
       description = sprintf("Predicted %s (%s)", prep$target_display, model_type_label)
@@ -742,13 +742,14 @@
       pr_mat <- as.matrix(fit_res$all_probs)
       for (j in seq_along(prep$target_levels)) {
         cls_nm <- prep$target_levels[j]
-        .ml_emit_output_column(
+        jaspNg::jasp_emit_output_column(
           report      = report,
-          target_ds   = data,
+          target      = data,
           key         = sprintf("prob_%d", j),
-          name        = sprintf("%s_%s", pred_col_name, cls_nm),
+          name        = cls_nm,
+          prefix      = pred_col_name,
           values      = as.numeric(pr_mat[, j]),
-          row_ids     = prep$complete_row_ids,
+          row_ids     = as.integer(prep$complete_row_ids),
           column_type = "scale",
           description = sprintf("Predicted probability for class '%s' (%s)", cls_nm, model_type_label)
         )
@@ -758,13 +759,13 @@
 
   if (isTRUE(opts$add_indicator) && identical(opts$holdout_data, "holdoutManual") &&
       nzchar(trimws(opts$test_indicator_column))) {
-    .ml_emit_output_column(
+    jaspNg::jasp_emit_output_column(
       report      = report,
-      target_ds   = data,
+      target      = data,
       key         = "test_indicator",
       name        = opts$test_indicator_column,
       values      = factor(as.character(fit_res$test_indicator), levels = c("0", "1")),
-      row_ids     = prep$complete_row_ids,
+      row_ids     = as.integer(prep$complete_row_ids),
       column_type = "nominal",
       levels      = c("0", "1"),
       description = "Generated holdout test set indicator (0 = train/validation, 1 = test)"
@@ -817,7 +818,7 @@ mlClassificationBoostingOptions <- do.call(jaspNg::jasp_options, c(
            no_of_folds, scale_variables, set_seed, seed,
            shrinkage, interaction_depth, min_observations_in_node, bagging_fraction,
            no_of_trees, max_trees) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -1042,12 +1043,7 @@ mlClassificationBoosting <- jaspNg::jasp_analysis(
 
   fns <- character(0)
   if (is_opt) fns <- c(fns, "The model is optimized with respect to the out-of-bag accuracy.")
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(id = "model_summary", title = "Model Summary: Boosting Classification",
                columns = sum_cols, rows = list(sum_row), footnotes = if (length(fns) > 0L) fns else NULL)
 
@@ -1134,7 +1130,7 @@ mlClassificationDecisionTreeOptions <- do.call(jaspNg::jasp_options, c(
            test_data_manual, model_optimization, validation_data_manual,
            scale_variables, set_seed, seed,
            min_obs_split, min_obs_node, interaction_depth, cp_manual, max_cp) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -1327,12 +1323,7 @@ mlClassificationDecisionTree <- jaspNg::jasp_analysis(
   sum_row$test_acc <- res$test_acc
 
   fns <- character(0)
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(id = "model_summary", title = "Model Summary: Decision Tree Classification",
                columns = sum_cols, rows = list(sum_row), footnotes = if (length(fns) > 0L) fns else NULL)
 
@@ -1354,64 +1345,7 @@ mlClassificationDecisionTree <- jaspNg::jasp_analysis(
 
   # Splits in Tree Table
   if (isTRUE(opts$splits_table)) {
-    sp_mat <- res$model$splits
-    if (is.null(sp_mat) || nrow(sp_mat) == 0L) {
-      report$table(
-        id = "splits_table", title = "Splits in Tree",
-        columns = list(
-          jaspNg::jasp_col("predictor", "", "string"),
-          jaspNg::jasp_col("count", "Obs. in Split", "int"),
-          jaspNg::jasp_col("index", "Split Point", "number"),
-          jaspNg::jasp_col("improve", "Improvement", "number")
-        ),
-        rows = list(),
-        footnotes = c("No splits were made in the tree.")
-      )
-    } else {
-      sp_fns <- character(0)
-      if (isTRUE(opts$splits_tree_table)) {
-        sp_fns <- c(sp_fns, "For each level of the tree, only the split with the highest improvement in Gini index is shown.")
-        sp_pos <- sp_mat[sp_mat[, 1L] > 0, , drop = FALSE]
-        if (nrow(sp_pos) > 0L) {
-          df_sp <- as.data.frame(sp_pos)
-          df_sp$var_safe <- rownames(sp_pos)
-          grp <- if (nrow(sp_pos) == 1L) 1L else c(1L, 1L + cumsum(sp_pos[-1L, 1L] != sp_pos[-nrow(sp_pos), 1L]))
-          sp_list <- split(df_sp, grp)
-          sp_rows <- lapply(sp_list, function(g) {
-            best <- g[which.max(g[["improve"]]), , drop = FALSE]
-            list(
-              predictor = unname(prep$safe_to_display[best$var_safe[1L]]),
-              count     = as.integer(best$count[1L]),
-              index     = as.numeric(best$index[1L]),
-              improve   = as.numeric(best$improve[1L])
-            )
-          })
-        } else {
-          sp_rows <- list()
-        }
-      } else {
-        rnames <- rownames(sp_mat)
-        sp_rows <- lapply(seq_len(nrow(sp_mat)), function(i) {
-          list(
-            predictor = unname(prep$safe_to_display[rnames[i]] %||% rnames[i]),
-            count     = as.integer(sp_mat[i, 1L]),
-            index     = as.numeric(sp_mat[i, 4L]),
-            improve   = as.numeric(sp_mat[i, 3L])
-          )
-        })
-      }
-      report$table(
-        id = "splits_table", title = "Splits in Tree",
-        columns = list(
-          jaspNg::jasp_col("predictor", "", "string"),
-          jaspNg::jasp_col("count", "Obs. in Split", "int"),
-          jaspNg::jasp_col("index", "Split Point", "number"),
-          jaspNg::jasp_col("improve", "Improvement", "number")
-        ),
-        rows = sp_rows,
-        footnotes = if (length(sp_fns) > 0L) sp_fns else NULL
-      )
-    }
+    .ml_emit_splits_table(report, res$model, prep, opts$splits_tree_table, "Gini index")
   }
 
   # Optimization Plot
@@ -1473,7 +1407,7 @@ mlClassificationKnnOptions <- do.call(jaspNg::jasp_options, c(
            test_data_manual, model_optimization, model_valid, validation_data_manual,
            no_of_folds, scale_variables, set_seed, seed,
            kernel, distance_p, k_manual, k_max) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -1700,12 +1634,7 @@ mlClassificationKnn <- jaspNg::jasp_analysis(
       fns <- c(fns, "The optimum number of nearest neighbors is the maximum number. You might want to adjust the range of optimization.")
     }
   }
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(id = "model_summary", title = "Model Summary: K-Nearest Neighbors Classification",
                columns = sum_cols, rows = list(sum_row), footnotes = if (length(fns) > 0L) fns else NULL)
 
@@ -1737,33 +1666,7 @@ mlClassificationKnn <- jaspNg::jasp_analysis(
 
   # Weight Function Plot
   if (isTRUE(opts$weights_plot)) {
-    w_lbl <- switch(opts$weights,
-      "rectangular" = "Rectangular", "triangular" = "Triangular",
-      "epanechnikov" = "Epanechnikov", "biweight" = "Biweight",
-      "triweight" = "Triweight", "cos" = "Cosine", "inv" = "Inverse",
-      "gaussian" = "Gaussian", "rank" = "Rank", "optimal" = "Optimal"
-    )
-    if (opts$weights %in% c("rank", "optimal")) {
-      report$callout(id = "weights_plot_info",
-                     content = "The selected weighting scheme cannot be visualized separately from the data.",
-                     level = "info", title = sprintf("%s Weight Function", w_lbl))
-    } else {
-      w_fn <- switch(opts$weights,
-        "rectangular"  = function(x) rep(1, length(x)),
-        "triangular"   = function(x) 1 - x,
-        "epanechnikov" = function(x) 0.75 * (1 - x^2),
-        "biweight"     = function(x) stats::dbeta((x + 1) / 2, shape1 = 3, shape2 = 3),
-        "triweight"    = function(x) stats::dbeta((x + 1) / 2, shape1 = 4, shape2 = 4),
-        "cos"          = function(x) cos(x * pi / 2),
-        "inv"          = function(x) 1 / x,
-        "gaussian"     = function(x) stats::dnorm(x)
-      )
-      xs <- seq(0.001, 1, length.out = 200L)
-      ys <- w_fn(xs) / w_fn(0.001)[1L]
-      p_w <- .ml_plot_function_curve(xs, ys, x_label = "Proportion of Max. Distance",
-                                     y_label = "Relative Weight", x_domain = c(0, 1), y_domain = c(0, 1))
-      report$plot(id = "weights_plot", title = sprintf("%s Weight Function", w_lbl), spec_or_chart = p_w)
-    }
+    .ml_emit_knn_weights_plot(report, opts$weights)
   }
 
   report
@@ -1834,7 +1737,7 @@ mlClassificationLdaOptions <- do.call(jaspNg::jasp_options, c(
 .ml_cls_lda_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, target_col, predictor_cols, indicator_col, holdout_data,
            test_data_manual, scale_variables, estimation_method, set_seed, seed) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -1966,12 +1869,7 @@ mlClassificationLda <- jaspNg::jasp_analysis(
     "moment" = "Moment", "mle" = "MLE", "covMve" = "MVE", "t" = "t", "Moment"
   )
   fns <- character(0)
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(
     id = "model_summary",
     title = "Model Summary: Linear Discriminant Classification",
@@ -2003,33 +1901,21 @@ mlClassificationLda <- jaspNg::jasp_analysis(
   if (isTRUE(opts$coefficients_table)) {
     sc <- res$scaling
     ld_cols <- colnames(sc)
-    c_cols <- list(jaspNg::jasp_col("pred_level", "", "string"))
-    for (lc in ld_cols) c_cols[[length(c_cols) + 1L]] <- jaspNg::jasp_col(lc, lc, "number")
-
-    c_rows <- list()
-    const_row <- list(pred_level = "(Constant)")
-    for (j in seq_along(ld_cols)) const_row[[ld_cols[j]]] <- as.numeric(res$constants[j])
-    c_rows[[1L]] <- const_row
-
+    c_cols <- c(
+      list(jaspNg::jasp_col("pred_level", "", "string")),
+      lapply(ld_cols, function(lc) jaspNg::jasp_col(lc, lc, "number"))
+    )
     rnames <- rownames(sc)
-    for (i in seq_len(nrow(sc))) {
-      r <- list(pred_level = unname(prep$safe_to_display[rnames[i]] %||% rnames[i]))
-      for (j in seq_along(ld_cols)) r[[ld_cols[j]]] <- as.numeric(sc[i, j])
-      c_rows[[length(c_rows) + 1L]] <- r
-    }
-    report$table(id = "coefficients_table", title = "Linear Discriminant Coefficients", columns = c_cols, rows = c_rows)
+    c_df <- cbind(
+      data.frame(pred_level = c("(Constant)", vapply(rnames, function(rn) unname(prep$safe_to_display[rn] %||% rn), character(1L), USE.NAMES = FALSE)), stringsAsFactors = FALSE),
+      stats::setNames(as.data.frame(rbind(as.numeric(res$constants[seq_along(ld_cols)]), sc)), ld_cols)
+    )
+    report$table(id = "coefficients_table", title = "Linear Discriminant Coefficients", columns = c_cols, rows = c_df)
   }
 
   # Prior and Posterior Probabilities Table
   if (isTRUE(opts$prior_table)) {
     lv <- names(res$prior)
-    p_rows <- lapply(lv, function(cl) {
-      list(
-        typeprob  = cl,
-        prior     = as.numeric(res$prior[[cl]]),
-        posterior = if (cl %in% names(res$postprob)) as.numeric(res$postprob[[cl]]) else NA_real_
-      )
-    })
     report$table(
       id = "prior_table", title = "Prior and Posterior Class Probabilities",
       columns = list(
@@ -2037,23 +1923,27 @@ mlClassificationLda <- jaspNg::jasp_analysis(
         jaspNg::jasp_col("prior",     "Prior",     "number"),
         jaspNg::jasp_col("posterior", "Posterior", "number")
       ),
-      rows = p_rows
+      rows = data.frame(
+        typeprob  = lv,
+        prior     = as.numeric(res$prior[lv]),
+        posterior = vapply(lv, function(cl) if (cl %in% names(res$postprob)) as.numeric(res$postprob[[cl]]) else NA_real_, numeric(1L), USE.NAMES = FALSE),
+        stringsAsFactors = FALSE
+      )
     )
   }
 
   # Class Means in Training Data
   if (isTRUE(opts$mean_table)) {
     gm <- res$class_means
-    m_cols <- list(jaspNg::jasp_col("target_level", "", "string"))
-    for (sv in prep$predictor_safes) {
-      m_cols[[length(m_cols) + 1L]] <- jaspNg::jasp_col(sv, unname(prep$safe_to_display[sv]), "number")
-    }
-    m_rows <- lapply(seq_len(nrow(gm)), function(i) {
-      r <- list(target_level = rownames(gm)[i])
-      for (sv in prep$predictor_safes) r[[sv]] <- as.numeric(gm[i, sv])
-      r
-    })
-    report$table(id = "mean_table", title = "Class Means in Training Data", columns = m_cols, rows = m_rows)
+    m_cols <- c(
+      list(jaspNg::jasp_col("target_level", "", "string")),
+      lapply(prep$predictor_safes, function(sv) jaspNg::jasp_col(sv, unname(prep$safe_to_display[sv]), "number"))
+    )
+    m_df <- cbind(
+      data.frame(target_level = rownames(gm), stringsAsFactors = FALSE),
+      as.data.frame(gm[, prep$predictor_safes, drop = FALSE])
+    )
+    report$table(id = "mean_table", title = "Class Means in Training Data", columns = m_cols, rows = m_df)
   }
 
   # Assumption checks on full prepared dataset
@@ -2123,30 +2013,29 @@ mlClassificationLda <- jaspNg::jasp_analysis(
       report$callout(id = "multicol_err", content = box_res$error %||% "Cannot compute pooled within-class correlations.",
                      level = "warning", title = "Pooled Within-Class Matrices Correlations")
     } else {
-      cor_p <- tryCatch(stats::cov2cor(box_res$pooled), error = function(e) matrix(NA_real_, ncol(x_full), ncol(x_full)))
-      mc_cols <- list(jaspNg::jasp_col("empty", "", "string"))
-      for (i in seq_along(prep$predictor_displays)) {
-        mc_cols[[length(mc_cols) + 1L]] <- jaspNg::jasp_col(sprintf("v_%d", i), prep$predictor_displays[i], "number")
-      }
-      mc_rows <- lapply(seq_along(prep$predictor_displays), function(i) {
-        r <- list(empty = prep$predictor_displays[i])
-        for (j in seq_along(prep$predictor_displays)) {
-          r[[sprintf("v_%d", j)]] <- if (j <= i && is.finite(cor_p[j, i])) as.numeric(cor_p[j, i]) else NA_real_
-        }
-        r
-      })
+      cor_p <- tryCatch(jaspStatsNg::js_cov2cor(box_res$pooled), error = function(e) matrix(NA_real_, ncol(x_full), ncol(x_full)))
+      mc_cols <- c(
+        list(jaspNg::jasp_col("empty", "", "string")),
+        lapply(seq_along(prep$predictor_displays), function(i) jaspNg::jasp_col(sprintf("v_%d", i), prep$predictor_displays[i], "number"))
+      )
+      cor_lower <- cor_p
+      cor_lower[upper.tri(cor_lower)] <- NA_real_
+      mc_df <- cbind(
+        data.frame(empty = prep$predictor_displays, stringsAsFactors = FALSE),
+        stats::setNames(as.data.frame(cor_lower), sprintf("v_%d", seq_along(prep$predictor_displays)))
+      )
       report$table(id = "multicol_table", title = "Pooled Within-Class Matrices Correlations",
-                   columns = mc_cols, rows = mc_rows)
+                   columns = mc_cols, rows = mc_df)
     }
   }
 
   if (isTRUE(opts$multinormal_table)) {
-    mn_res <- tryCatch(.ml_quiet(mvnormalTest::mardia(as.data.frame(x_full))), error = function(e) e)
-    if (inherits(mn_res, "error")) {
-      report$callout(id = "multinormal_err", content = conditionMessage(mn_res),
+    mn_res <- tryCatch(jaspStatsNg::js_mardia_test(x_full, ddof = 0L), error = function(e) e)
+    if (inherits(mn_res, "error") || (!is.finite(mn_res$skew_stat) && !is.finite(mn_res$kurt_stat))) {
+      msg <- if (inherits(mn_res, "error")) conditionMessage(mn_res) else "Mardia multivariate normality test could not be computed (insufficient observations, collinear features, or singular covariance)."
+      report$callout(id = "multinormal_err", content = msg,
                      level = "warning", title = "Tests for Multivariate Normality")
     } else {
-      mv_t <- mn_res$mv.test
       report$table(
         id = "multinormal_table", title = "Tests for Multivariate Normality",
         columns = list(
@@ -2154,11 +2043,11 @@ mlClassificationLda <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("statistic", "Statistic", "number"),
           jaspNg::jasp_col("p",         "p",         "pvalue")
         ),
-        rows = list(
-          list(type = "Skewness", statistic = suppressWarnings(as.numeric(as.character(mv_t[1L, "Statistic"]))),
-               p = suppressWarnings(as.numeric(as.character(mv_t[1L, "p-value"])))),
-          list(type = "Kurtosis", statistic = suppressWarnings(as.numeric(as.character(mv_t[2L, "Statistic"]))),
-               p = suppressWarnings(as.numeric(as.character(mv_t[2L, "p-value"]))))
+        rows = data.frame(
+          type      = c("Skewness", "Kurtosis"),
+          statistic = c(mn_res$skew_stat, mn_res$kurt_stat),
+          p         = c(mn_res$skew_p,    mn_res$kurt_p),
+          stringsAsFactors = FALSE
         ),
         footnotes = c("Both p-values of the skewness and kurtosis statistics should be > 0.05 to conclude multivariate normality.")
       )
@@ -2202,24 +2091,10 @@ mlClassificationLogisticMultinomialOptions <- do.call(jaspNg::jasp_options, c(
   )
 ))
 
-.ml_decode_term_label <- function(rn, safe_to_display, factor_levels) {
-  if (identical(rn, "(Intercept)")) return("(Intercept)")
-  if (rn %in% names(safe_to_display)) return(unname(safe_to_display[[rn]]))
-  for (fn in names(factor_levels)) {
-    if (startsWith(rn, fn)) {
-      lvl <- substr(rn, nchar(fn) + 1L, nchar(rn))
-      if (lvl %in% factor_levels[[fn]]) {
-        return(sprintf("%s (%s)", unname(safe_to_display[[fn]] %||% fn), lvl))
-      }
-    }
-  }
-  rn
-}
-
 .ml_cls_logistic_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, target_col, predictor_cols, indicator_col, holdout_data,
            test_data_manual, scale_variables, link_fn, intercept, set_seed, seed) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -2257,9 +2132,7 @@ mlClassificationLogisticMultinomialOptions <- do.call(jaspNg::jasp_options, c(
           }
           sm <- summary(fit)$coefficients
           raw_names <- rownames(sm)
-          disp_terms <- vapply(raw_names, .ml_decode_term_label, character(1L),
-                               safe_to_display = prep$safe_to_display,
-                               factor_levels = prep$factor_levels, USE.NAMES = FALSE)
+          disp_terms <- .ml_decode_model_terms(raw_names, prep)
           coef_df <- data.frame(
             term = disp_terms,
             base_term = disp_terms,
@@ -2289,9 +2162,7 @@ mlClassificationLogisticMultinomialOptions <- do.call(jaspNg::jasp_options, c(
           raw_names <- rownames(sm)
           base_part <- sub(":[^:]+$", "", raw_names)
           cls_idx <- suppressWarnings(as.integer(sub("^.*:([^:]+)$", "\\1", raw_names)))
-          base_disp <- vapply(base_part, .ml_decode_term_label, character(1L),
-                              safe_to_display = prep$safe_to_display,
-                              factor_levels = prep$factor_levels, USE.NAMES = FALSE)
+          base_disp <- .ml_decode_model_terms(base_part, prep)
           cls_lbl <- ifelse(!is.na(cls_idx) & cls_idx >= 1L & cls_idx <= length(tlvls), tlvls[cls_idx], as.character(cls_idx))
           disp_terms <- sprintf("%s : %s", base_disp, cls_lbl)
 
@@ -2395,12 +2266,7 @@ mlClassificationLogisticMultinomial <- jaspNg::jasp_analysis(
   cap1 <- function(s) paste0(toupper(substr(s, 1L, 1L)), substr(s, 2L, nchar(s)))
 
   fns <- character(0)
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(
     id = "model_summary", title = sum_title,
     columns = list(
@@ -2447,26 +2313,24 @@ mlClassificationLogisticMultinomial <- jaspNg::jasp_analysis(
       jaspNg::jasp_col("z",    "z",                   "number"),
       jaspNg::jasp_col("p",    "p",                   "pvalue")
     )
+    c_df <- data.frame(
+      var = cdf$term, coef = cdf$est, se = cdf$se, z = cdf$z, p = cdf$p,
+      stringsAsFactors = FALSE
+    )
     if (isTRUE(opts$coef_table_conf_int)) {
       ot <- sprintf("%g%% Confidence interval", round(ci_lvl * 100, 3L))
       c_cols[[length(c_cols) + 1L]] <- jaspNg::jasp_col("lower", "Lower", "number", overtitle = ot)
       c_cols[[length(c_cols) + 1L]] <- jaspNg::jasp_col("upper", "Upper", "number", overtitle = ot)
+      c_df$lower <- as.numeric(ci_mat[, 1L])
+      c_df$upper <- as.numeric(ci_mat[, 2L])
     }
-    c_rows <- lapply(seq_len(nrow(cdf)), function(i) {
-      r <- list(var = cdf$term[i], coef = cdf$est[i], se = cdf$se[i], z = cdf$z[i], p = cdf$p[i])
-      if (isTRUE(opts$coef_table_conf_int)) {
-        r$lower <- as.numeric(ci_mat[i, 1L])
-        r$upper <- as.numeric(ci_mat[i, 2L])
-      }
-      r
-    })
     c_fn <- if (isTRUE(opts$scale_variables)) {
       "The regression coefficients for numeric features are standardized."
     } else {
       "The regression coefficients are unstandardized."
     }
     report$table(id = "coef_table", title = "Regression Coefficients",
-                 columns = c_cols, rows = c_rows, footnotes = c(c_fn))
+                 columns = c_cols, rows = c_df, footnotes = c(c_fn))
 
     if (isTRUE(opts$formula)) {
       tlvls <- prep$target_levels
@@ -2515,7 +2379,7 @@ mlClassificationNaiveBayesOptions <- do.call(jaspNg::jasp_options, c(
 .ml_cls_nb_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, target_col, predictor_cols, indicator_col, holdout_data,
            test_data_manual, scale_variables, smoothing_parameter, set_seed, seed) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -2614,12 +2478,7 @@ mlClassificationNaiveBayes <- jaspNg::jasp_analysis(
   }
 
   fns <- character(0)
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(
     id = "model_summary", title = "Model Summary: Naive Bayes Classification",
     columns = list(
@@ -2649,13 +2508,6 @@ mlClassificationNaiveBayes <- jaspNg::jasp_analysis(
       is_num <- isTRUE(mdl$isnumeric[[sv]])
       tbl_id <- sprintf("posterior_feature_%d", i)
       if (is_num) {
-        p_rows <- lapply(seq_len(nrow(tab_mat)), function(r_i) {
-          list(
-            level = rownames(tab_mat)[r_i],
-            mean  = as.numeric(tab_mat[r_i, 1L]),
-            sd    = as.numeric(tab_mat[r_i, 2L])
-          )
-        })
         sub_rep$table(
           id = tbl_id, title = sprintf("Feature: %s", disp),
           columns = list(
@@ -2663,23 +2515,27 @@ mlClassificationNaiveBayes <- jaspNg::jasp_analysis(
             jaspNg::jasp_col("mean",  "Mean",           "number"),
             jaspNg::jasp_col("sd",    "Std. deviation", "number")
           ),
-          rows = p_rows,
+          rows = data.frame(
+            level = rownames(tab_mat),
+            mean  = as.numeric(tab_mat[, 1L]),
+            sd    = as.numeric(tab_mat[, 2L]),
+            stringsAsFactors = FALSE
+          ),
           footnotes = c("The table displays the mean and standard deviation of the feature given the target class.")
         )
       } else {
         cnames <- colnames(tab_mat)
-        p_cols <- list(jaspNg::jasp_col("level", "", "string"))
-        for (j in seq_along(cnames)) {
-          p_cols[[length(p_cols) + 1L]] <- jaspNg::jasp_col(sprintf("lv_%d", j), cnames[j], "number")
-        }
-        p_rows <- lapply(seq_len(nrow(tab_mat)), function(r_i) {
-          r <- list(level = rownames(tab_mat)[r_i])
-          for (j in seq_along(cnames)) r[[sprintf("lv_%d", j)]] <- as.numeric(tab_mat[r_i, j])
-          r
-        })
+        p_cols <- c(
+          list(jaspNg::jasp_col("level", "", "string")),
+          lapply(seq_along(cnames), function(j) jaspNg::jasp_col(sprintf("lv_%d", j), cnames[j], "number"))
+        )
+        p_df <- cbind(
+          data.frame(level = rownames(tab_mat), stringsAsFactors = FALSE),
+          stats::setNames(as.data.frame(matrix(as.numeric(tab_mat), nrow = nrow(tab_mat), ncol = length(cnames))), sprintf("lv_%d", seq_along(cnames)))
+        )
         sub_rep$table(
           id = tbl_id, title = sprintf("Feature: %s", disp),
-          columns = p_cols, rows = p_rows,
+          columns = p_cols, rows = p_df,
           footnotes = c("The table displays the conditional probabilities given the target class.")
         )
       }
@@ -2740,73 +2596,6 @@ mlClassificationNeuralNetworkOptions <- do.call(jaspNg::jasp_options, c(
   )
 ))
 
-.ml_parse_nn_weights_cls <- function(fit, structure, safe_to_display, output_labels) {
-  rmat <- fit$result.matrix
-  if (is.null(rmat) || nrow(rmat) == 0L) {
-    return(data.frame(
-      from_node = character(0), from_layer = character(0),
-      to_node = character(0), to_layer = character(0),
-      from_key = character(0), to_key = character(0),
-      weight = numeric(0), stringsAsFactors = FALSE
-    ))
-  }
-  step_idx <- which(rownames(rmat) == "steps")
-  w_rows <- if (length(step_idx) >= 1L && step_idx[1L] < nrow(rmat)) {
-    rmat[(step_idx[1L] + 1L):nrow(rmat), 1L]
-  } else {
-    rmat[, 1L]
-  }
-  wnames <- names(w_rows)
-  parts <- strsplit(wnames, split = "[.]to[.]")
-  raw_from <- vapply(parts, function(p) p[1L], character(1L))
-  raw_to   <- vapply(parts, function(p) if (length(p) >= 2L) paste(p[-1L], collapse = ".to.") else "", character(1L))
-
-  n_w <- length(w_rows)
-  from_node <- character(n_w); from_layer <- character(n_w)
-  to_node   <- character(n_w); to_layer   <- character(n_w)
-  from_key  <- character(n_w); to_key     <- character(n_w)
-  L <- length(structure)
-
-  for (i in seq_len(n_w)) {
-    rf <- raw_from[i]; rt <- raw_to[i]
-    if (grepl("^[0-9]+layhid[0-9]+$", rt)) {
-      sp <- strsplit(rt, "layhid", fixed = TRUE)[[1L]]
-      dl <- as.integer(sp[1L]); dn <- as.integer(sp[2L])
-      to_layer[i] <- as.character(dl)
-      to_node[i]  <- paste0("Hidden ", dn)
-      to_key[i]   <- sprintf("H%d_%d", dl, dn)
-    } else {
-      dl <- L + 1L
-      to_layer[i] <- "output"
-      to_node[i]  <- rt
-      to_key[i]   <- if (rt %in% names(output_labels)) unname(output_labels[[rt]]) else rt
-    }
-
-    if (identical(rf, "Intercept")) {
-      from_node[i]  <- "Intercept"
-      from_layer[i] <- NA_character_
-      from_key[i]   <- sprintf("Bias_%d", dl)
-    } else if (grepl("^[0-9]+layhid[0-9]+$", rf)) {
-      sp <- strsplit(rf, "layhid", fixed = TRUE)[[1L]]
-      sl <- as.integer(sp[1L]); sn <- as.integer(sp[2L])
-      from_layer[i] <- as.character(sl)
-      from_node[i]  <- paste0("Hidden ", sn)
-      from_key[i]   <- sprintf("H%d_%d", sl, sn)
-    } else {
-      from_layer[i] <- "input"
-      from_node[i]  <- if (rf %in% names(safe_to_display)) unname(safe_to_display[[rf]]) else rf
-      from_key[i]   <- from_node[i]
-    }
-  }
-
-  data.frame(
-    from_node = from_node, from_layer = from_layer,
-    to_node = to_node, to_layer = to_layer,
-    from_key = from_key, to_key = to_key,
-    weight = as.numeric(w_rows), stringsAsFactors = FALSE
-  )
-}
-
 .ml_cls_nn_step <- jaspNg::jasp_step(cache = "auto") %jasp%
   function(data_view, target_col, predictor_cols, indicator_col, holdout_data,
            test_data_manual, model_optimization, validation_data_manual,
@@ -2815,7 +2604,7 @@ mlClassificationNeuralNetworkOptions <- do.call(jaspNg::jasp_options, c(
            manual_structure, pop_size, max_gen, max_layers, max_nodes,
            sel_method, candidates, cross_method, mut_method, mut_rate,
            surv_method, elitism, elitism_prop) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -2955,7 +2744,7 @@ mlClassificationNeuralNetworkOptions <- do.call(jaspNg::jasp_options, c(
         } else {
           stats::setNames(tlvls, tlvls)
         }
-        w_df <- .ml_parse_nn_weights_cls(fit, structure, prep$safe_to_display, out_labels)
+        w_df <- .ml_parse_nn_weights(fit, structure, prep$safe_to_display, output_labels = out_labels)
         clean_fit <- .ml_clean_model_for_export(fit)
 
         list(
@@ -3076,12 +2865,7 @@ mlClassificationNeuralNetwork <- jaspNg::jasp_analysis(
     if (is_opt) "The model is optimized with respect to the validation set accuracy."
     else "The model is optimized with respect to the sum of squares."
   )
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(id = "model_summary", title = "Model Summary: Neural Network Classification",
                columns = sum_cols, rows = list(sum_row), footnotes = fns)
 
@@ -3098,33 +2882,8 @@ mlClassificationNeuralNetwork <- jaspNg::jasp_analysis(
   )
 
   # Network Weights Table
-  if (isTRUE(opts$coefficients_table) && nrow(res$weights_df) > 0L) {
-    wdf <- res$weights_df
-    w_rows <- lapply(seq_len(nrow(wdf)), function(i) {
-      list(
-        from_node  = wdf$from_node[i],
-        from_layer = if (is.na(wdf$from_layer[i])) NULL else wdf$from_layer[i],
-        arrow      = "\u2192",
-        to_node    = wdf$to_node[i],
-        to_layer   = wdf$to_layer[i],
-        weight     = wdf$weight[i]
-      )
-    })
-    report$table(
-      id = "network_weights", title = "Network Weights",
-      columns = list(
-        jaspNg::jasp_col("from_node",  "Node",   "string"),
-        jaspNg::jasp_col("from_layer", "Layer",  "string"),
-        jaspNg::jasp_col("arrow",      "",       "string"),
-        jaspNg::jasp_col("to_node",    "Node",   "string"),
-        jaspNg::jasp_col("to_layer",   "Layer",  "string"),
-        jaspNg::jasp_col("weight",     "Weight", "number")
-      ),
-      rows = w_rows,
-      footnotes = c(
-        sprintf("The weights are input for the %s activation function.", tolower(.ml_nn_act_label(opts$actfct)))
-      )
-    )
+  if (isTRUE(opts$coefficients_table)) {
+    .ml_emit_nn_weights_table(report, res$weights_df, opts$actfct)
   }
 
   # Genetic optimization accuracy plot
@@ -3148,15 +2907,7 @@ mlClassificationNeuralNetwork <- jaspNg::jasp_analysis(
 
   # Activation function plot
   if (isTRUE(opts$activation_function_plot)) {
-    afn <- .ml_nn_act_fn(opts$actfct)
-    xs <- seq(-6, 6, length.out = 200L)
-    ys <- afn(xs)
-    y_dom <- if (opts$actfct %in% c("sigmoid", "tanh", "sin", "cosin", "binary", "softsign")) c(-1.1, 1.1) else NULL
-    p_act <- .ml_plot_function_curve(xs, ys, x_label = "Input", y_label = "Output",
-                                     x_domain = c(-6, 6), y_domain = y_dom)
-    report$plot(id = "activation_function_plot",
-                title = sprintf("%s Activation Function", .ml_nn_act_label(opts$actfct)),
-                spec_or_chart = p_act)
+    .ml_emit_nn_activation_plot(report, opts$actfct)
   }
 
   # Network structure diagram
@@ -3201,7 +2952,7 @@ mlClassificationRandomForestOptions <- do.call(jaspNg::jasp_options, c(
            scale_variables, set_seed, seed,
            bagging_fraction, no_of_predictors, number_of_predictors,
            no_of_trees, max_trees) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -3410,12 +3161,7 @@ mlClassificationRandomForest <- jaspNg::jasp_analysis(
 
   fns <- character(0)
   if (is_opt) fns <- c(fns, "The model is optimized with respect to the out-of-bag accuracy.")
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(id = "model_summary", title = "Model Summary: Random Forest Classification",
                columns = sum_cols, rows = list(sum_row), footnotes = if (length(fns) > 0L) fns else NULL)
 
@@ -3494,7 +3240,7 @@ mlClassificationSvmOptions <- do.call(jaspNg::jasp_options, c(
            scale_variables, set_seed, seed,
            kernel, degree, gamma_val, coef0_val, tolerance, epsilon,
            cost_manual, max_cost) {
-    .ml_with_single_process({
+    jaspNg::jasp_with_sandbox_guards({
       prep <- .ml_prepare_supervised_data(
         data = data_view, target_col = target_col, predictor_cols = predictor_cols,
         indicator_col = indicator_col, holdout_mode = holdout_data,
@@ -3692,12 +3438,7 @@ mlClassificationSvm <- jaspNg::jasp_analysis(
   sum_row$test_acc <- res$test_acc
 
   fns <- character(0)
-  if (isTRUE(opts$save_model)) {
-    fns <- c(fns, sprintf(
-      "The trained model is exported as dataset '%s'.",
-      if (nzchar(trimws(opts$saved_model_title))) opts$saved_model_title else "Trained ML Model"
-    ))
-  }
+  fns <- c(fns, .ml_save_model_footnote(opts))
   report$table(id = "model_summary", title = "Model Summary: Support Vector Machine Classification",
                columns = sum_cols, rows = list(sum_row), footnotes = if (length(fns) > 0L) fns else NULL)
 
@@ -3714,21 +3455,8 @@ mlClassificationSvm <- jaspNg::jasp_analysis(
   )
 
   # Support Vectors Table
-  if (isTRUE(opts$support_vectors_table) && nrow(res$sv_mat) > 0L) {
-    sv_cnames <- colnames(res$sv_mat)
-    sv_disp <- vapply(sv_cnames, .ml_decode_term_label, character(1L),
-                      safe_to_display = prep$safe_to_display,
-                      factor_levels = prep$factor_levels, USE.NAMES = FALSE)
-    sv_cols <- list(jaspNg::jasp_col("row", "Row", "int"))
-    for (j in seq_along(sv_cnames)) {
-      sv_cols[[length(sv_cols) + 1L]] <- jaspNg::jasp_col(sprintf("c_%d", j), sv_disp[j], "number")
-    }
-    sv_rows <- lapply(seq_len(nrow(res$sv_mat)), function(i) {
-      r <- list(row = as.integer(res$sv_index[i]))
-      for (j in seq_along(sv_cnames)) r[[sprintf("c_%d", j)]] <- as.numeric(res$sv_mat[i, j])
-      r
-    })
-    report$table(id = "support_vectors_table", title = "Support Vectors", columns = sv_cols, rows = sv_rows)
+  if (isTRUE(opts$support_vectors_table)) {
+    .ml_emit_svm_sv_table(report, res$sv_index, res$sv_mat, prep)
   }
 
   # Optimization Plot
