@@ -1,0 +1,66 @@
+Package: jaspMachineLearningNg
+Type: Package
+Title: NEO JASP Machine Learning Module (R NG SDK)
+Version: 0.1.0
+Authors@R: c(
+    person("JASP", "Team", email = "info@jasp-stats.org", role = c("aut", "cre"))
+  )
+Description: R Next-Generation port of jaspMachineLearning covering supervised
+    regression (Boosting, Decision Tree, K-Nearest Neighbors, Linear, Neural
+    Network, Random Forest, Regularized Linear, Support Vector Machine),
+    supervised classification (Boosting, Decision Tree, K-Nearest Neighbors,
+    Linear Discriminant, Logistic / Multinomial, Naive Bayes, Neural Network,
+    Random Forest, Support Vector Machine), multi-dataset model prediction, and
+    unsupervised clustering (Density-Based, Fuzzy C-Means, Hierarchical,
+    Model-Based, Neighborhood-Based K-Means/Medians/Medoids, Random Forest)
+    with single-process sandbox execution, content-addressed step caching,
+    D11-safe column aliasing, serialized dataset model export, declarative
+    column outputs, and theme-free interactive Vega-Lite v6 plots via
+    jaspGraphsNg.
+License: GPL (>= 2)
+Encoding: UTF-8
+Imports:
+    AUC,
+    DALEX,
+    Gmedian,
+    MASS,
+    ROCR,
+    Rtsne,
+    VGAM,
+    cluster,
+    dbscan,
+    e1071,
+    fpc,
+    gbm,
+    glmnet,
+    grDevices,
+    jaspGraphsNg,
+    jaspNg,
+    jaspStatsNg,
+    kknn,
+    mclust,
+    mvnormalTest,
+    neuralnet,
+    network,
+    partykit,
+    randomForest,
+    rpart,
+    signal,
+    stats,
+    utils
+Suggests:
+    jsonlite,
+    testthat
+Config/testthat/edition: 3
+Collate:
+    'common_ml.R'
+    'plots_ml.R'
+    'regression.R'
+    'classification.R'
+    'prediction.R'
+    'clustering.R'
+    'zzz.R'
+Remotes:
+    RensDofferhoff/jaspNg,
+    RensDofferhoff/jaspGraphsNg,
+    RensDofferhoff/jaspStatsNg
