@@ -146,7 +146,7 @@ test_that("Layer 0 (Part 2): unready classification analyses & mlPrediction with
     expect_equal(length(tbl$rows), 0L, info = aname)
   }
 
-  # mlPrediction with missing trainedModel must emit friendly info callout (never error)
+  # mlPrediction with missing trainedModel must emit friendly info callout + empty Loaded Model hint table (never error)
   res_p <- jaspNg::jasp_run_analysis(
     jaspMachineLearningNg::mlPrediction,
     list(data = ds),
@@ -156,6 +156,28 @@ test_that("Layer 0 (Part 2): unready classification analyses & mlPrediction with
   hint <- .ml2_find_node(res_p$document, "prediction_hint", "callout")
   expect_false(is.null(hint))
   expect_identical(hint$level, "info")
+  expect_true(is.null(.ml2_find_node(res_p$document, "model_load_error", "callout")))
+  hint_tbl <- .ml2_find_node(res_p$document, "model_summary", "table")
+  expect_false(is.null(hint_tbl))
+  expect_identical(hint_tbl$title, "Loaded Model")
+  expect_equal(length(hint_tbl$rows), 0L)
+
+  # P2 regression (pred_empty_hint): Desktop auto-binding a regular non-model dataset to trainedModel
+  # must also emit info callout + empty Loaded Model hint table (NOT an error callout)
+  res_p_autobind <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlPrediction,
+    list(data = ds, trainedModel = ds),
+    options = list(predictors = list(), predictionsTable = TRUE)
+  )
+  jaspNg::expect_valid_document(res_p_autobind$document)
+  hint2 <- .ml2_find_node(res_p_autobind$document, "prediction_hint", "callout")
+  expect_false(is.null(hint2))
+  expect_identical(hint2$level, "info")
+  expect_true(is.null(.ml2_find_node(res_p_autobind$document, "model_load_error", "callout")))
+  hint_tbl2 <- .ml2_find_node(res_p_autobind$document, "model_summary", "table")
+  expect_false(is.null(hint_tbl2))
+  expect_identical(hint_tbl2$title, "Loaded Model")
+  expect_equal(length(hint_tbl2$rows), 0L)
 })
 
 # ── Layer 1: All 9 Classification Analyses ───────────────────────────────────
@@ -287,6 +309,26 @@ test_that("Layer 1: mlClassificationDecisionTree matches rpart::rpart() + splits
   acc_ref <- mean(pred_ref == as.character(te$Species))
   man_tbl <- .ml2_find_node(res_man$document, "model_summary", "table")
   expect_equal(man_tbl$rows[[1L]]$test_acc, acc_ref, tolerance = 1e-10)
+  # P1 regression: Splits must count primary internal splits only (matching frame/cptable, NOT nrow(fit$splits))
+  exp_primary_splits <- as.integer(sum(as.character(rp_ref$frame$var) != "<leaf>"))
+  expect_equal(exp_primary_splits, as.integer(rp_ref$cptable[nrow(rp_ref$cptable), "nsplit"]))
+  expect_equal(man_tbl$rows[[1L]]$splits, exp_primary_splits)
+  if (!is.null(rp_ref$splits) && nrow(rp_ref$splits) > exp_primary_splits) {
+    expect_lt(man_tbl$rows[[1L]]$splits, nrow(rp_ref$splits))
+  }
+
+  # Root-only classification tree (cp = 1.0) reports 0 splits
+  res_root <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlClassificationDecisionTree, ds3,
+    options = list(
+      target = "Species", predictors = list("f1", "f2", "f3"),
+      modelOptimization = "manual", complexityParameter = 1.0,
+      scaleVariables = TRUE, setSeed = TRUE, seed = 103L,
+      splitsTable = TRUE, decisionTreePlot = TRUE
+    )
+  )
+  jaspNg::expect_valid_document(res_root$document)
+  expect_equal(.ml2_find_node(res_root$document, "model_summary", "table")$rows[[1L]]$splits, 0L)
 
   # Bundle round-trip
   saved <- .ml2_find_output_dataset(res, "trained_model")
@@ -882,10 +924,50 @@ test_that("Layer 1: mlPrediction end-to-end round-trip for Regression, Binary & 
   expect_false(is.null(err_co))
   expect_identical(err_co$level, "error")
 
-  # 5. Edge case: invalid/non-model dataset in trainedModel slot emits clean error callout
-  pred_inv <- jaspNg::jasp_run_analysis(
+  # 5. Edge case (pred_empty_hint): non-model dataset auto-bound into trainedModel slot emits
+  # friendly info callout + empty Loaded Model hint table (zero errors, matching Python NG)
+  pred_unbound <- jaspNg::jasp_run_analysis(
     jaspMachineLearningNg::mlPrediction,
     list(data = ds_cls_new, trainedModel = ds_cls_new),
+    options = list(predictors = list("f1", "f2"), predictionsTable = TRUE)
+  )
+  jaspNg::expect_valid_document(pred_unbound$document)
+  expect_true(is.null(.ml2_find_node(pred_unbound$document, "model_load_error", "callout")))
+  hint_co <- .ml2_find_node(pred_unbound$document, "prediction_hint", "callout")
+  expect_false(is.null(hint_co))
+  expect_identical(hint_co$level, "info")
+  empty_tbl <- .ml2_find_node(pred_unbound$document, "model_summary", "table")
+  expect_false(is.null(empty_tbl))
+  expect_identical(empty_tbl$title, "Loaded Model")
+  expect_equal(length(empty_tbl$rows), 0L)
+
+  # 6. Edge case: swapped slots (trained model bound to 'data', new data in 'trainedModel')
+  # emits friendly info callout + summary table without error
+  pred_swap <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlPrediction,
+    list(data = ds_mdl_reg, trainedModel = ds_reg_new),
+    options = list(predictors = list())
+  )
+  jaspNg::expect_valid_document(pred_swap$document)
+  expect_true(is.null(.ml2_find_node(pred_swap$document, "model_load_error", "callout")))
+  swap_co <- .ml2_find_node(pred_swap$document, "prediction_hint", "callout")
+  expect_false(is.null(swap_co))
+  expect_identical(swap_co$level, "info")
+  expect_false(is.null(.ml2_find_node(pred_swap$document, "model_summary", "table")))
+
+  # 7. Edge case: genuinely corrupted/invalid artifact dataset in trainedModel slot emits clean error callout
+  corrupt_df <- data.frame(
+    chunk_index  = 1L,
+    total_chunks = 1L,
+    format       = "jaspML_v1_gz_b64",
+    meta_json    = "{}",
+    payload      = "NOT_VALID_BASE64_OR_GZIP!!!",
+    stringsAsFactors = FALSE
+  )
+  ds_corrupt <- jaspNg::jasp_dataset_from_df(corrupt_df, file.path(td, "corrupt_mdl.arrow"), dataset_id = "corrupt_mdl")
+  pred_inv <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlPrediction,
+    list(data = ds_cls_new, trainedModel = ds_corrupt),
     options = list(predictors = list("f1", "f2"))
   )
   jaspNg::expect_valid_document(pred_inv$document)

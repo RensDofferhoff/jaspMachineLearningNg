@@ -1213,7 +1213,7 @@ mlClassificationDecisionTreeOptions <- do.call(jaspNg::jasp_options, c(
         all_pred <- factor(tlvls[max.col(all_probs, ties.method = "first")], levels = tlvls)
         test_probs <- all_probs[sp$test_idx, , drop = FALSE]
         test_pred <- all_pred[sp$test_idx]
-        n_splits <- if (!is.null(fit$splits)) nrow(fit$splits) else 0L
+        n_splits <- .ml_rpart_n_splits(fit)
 
         var_imp <- fit$variable.importance
         vi_df <- if (!is.null(var_imp) && length(var_imp) > 0L) {
@@ -1369,7 +1369,7 @@ mlClassificationDecisionTree <- jaspNg::jasp_analysis(
 
   # Decision Tree Plot
   if (isTRUE(opts$decision_tree_plot)) {
-    if (is.null(res$model$splits) || nrow(res$model$splits) == 0L) {
+    if (res$n_splits <= 0L || is.null(res$model$splits) || nrow(res$model$splits) == 0L) {
       report$callout(id = "tree_plot_empty", content = "Plotting not possible: No splits were made in the tree.",
                      level = "info", title = "Decision Tree Plot")
     } else {

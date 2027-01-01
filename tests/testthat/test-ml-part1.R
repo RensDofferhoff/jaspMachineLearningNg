@@ -396,6 +396,27 @@ test_that("Layer 1: mlRegressionDecisionTree matches rpart + emits splits & VL6 
   mse_ref <- mean((as.numeric(stats::predict(rp_ref, newdata = te)) - te$contcor1)^2)
   man_tbl <- .ml_find_table(res_man$document, "model_summary")
   expect_equal(man_tbl$rows[[1L]]$test_mse, mse_ref, tolerance = 1e-10)
+  # P1 regression: Splits must count primary internal splits only (NOT nrow(fit$splits) with competitors/surrogates)
+  exp_primary_splits <- as.integer(sum(as.character(rp_ref$frame$var) != "<leaf>"))
+  expect_equal(exp_primary_splits, as.integer(rp_ref$cptable[nrow(rp_ref$cptable), "nsplit"]))
+  expect_equal(man_tbl$rows[[1L]]$splits, exp_primary_splits)
+  if (!is.null(rp_ref$splits) && nrow(rp_ref$splits) > exp_primary_splits) {
+    expect_lt(man_tbl$rows[[1L]]$splits, nrow(rp_ref$splits))
+  }
+
+  # Root-only tree (cp = 1.0) must report 0 primary splits cleanly
+  res_root <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlRegressionDecisionTree, ds,
+    options = list(
+      target = "contcor1",
+      predictors = list("contcor2", "contNormal", "contGamma"),
+      modelOptimization = "manual", complexityParameter = 1.0,
+      scaleVariables = TRUE, setSeed = TRUE, seed = 17L,
+      splitsTable = TRUE, decisionTreePlot = TRUE
+    )
+  )
+  jaspNg::expect_valid_document(res_root$document)
+  expect_equal(.ml_find_table(res_root$document, "model_summary")$rows[[1L]]$splits, 0L)
 
   saved <- .ml_find_output_dataset(res, "trained_model")
   bundle <- jaspMachineLearningNg:::.ml_deserialize_model_dataset(as.data.frame(arrow::read_ipc_file(saved$path)))

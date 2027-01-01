@@ -551,7 +551,7 @@ mlRegressionDecisionTreeOptions <- do.call(jaspNg::jasp_options, c(
         }
         test_pred <- as.numeric(stats::predict(fit, newdata = test_df))
         all_pred <- as.numeric(stats::predict(fit, newdata = df))
-        n_splits <- if (!is.null(fit$splits)) nrow(fit$splits) else 0L
+        n_splits <- .ml_rpart_n_splits(fit)
 
         var_imp <- fit$variable.importance
         vi_df <- if (!is.null(var_imp) && length(var_imp) > 0L) {
@@ -701,7 +701,7 @@ mlRegressionDecisionTree <- jaspNg::jasp_analysis(
 
   # Decision Tree Plot
   if (isTRUE(opts$decision_tree_plot)) {
-    if (is.null(res$model$splits) || nrow(res$model$splits) == 0L) {
+    if (res$n_splits <= 0L || is.null(res$model$splits) || nrow(res$model$splits) == 0L) {
       report$callout(id = "tree_plot_empty", content = "Plotting not possible: No splits were made in the tree.",
                      level = "info", title = "Decision Tree Plot")
     } else {

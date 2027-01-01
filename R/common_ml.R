@@ -487,6 +487,39 @@
   )
 }
 
+.ml_rpart_n_splits <- function(fit) {
+  if (is.null(fit)) return(0L)
+  if (!is.null(fit$frame) && is.data.frame(fit$frame) && "var" %in% names(fit$frame)) {
+    return(as.integer(sum(as.character(fit$frame$var) != "<leaf>")))
+  }
+  if (!is.null(fit$cptable) && is.matrix(fit$cptable) && nrow(fit$cptable) > 0L &&
+      "nsplit" %in% colnames(fit$cptable)) {
+    return(as.integer(fit$cptable[nrow(fit$cptable), "nsplit"]))
+  }
+  0L
+}
+
+.ml_is_trained_model_dataset <- function(ds) {
+  if (is.null(ds)) return(FALSE)
+  req_cols <- c("chunk_index", "total_chunks", "format", "meta_json", "payload")
+  cols <- if (is.data.frame(ds)) {
+    names(ds)
+  } else if ((is.environment(ds) || is.list(ds)) && !is.null(ds[["columns"]])) {
+    as.character(ds[["columns"]])
+  } else {
+    character(0)
+  }
+  if (length(cols) < length(req_cols)) return(FALSE)
+  if (all(req_cols %in% cols)) return(TRUE)
+  disp_fn <- if (is.environment(ds) || is.list(ds)) ds[["display_name"]] else NULL
+  disp_names <- vapply(cols, function(cn) {
+    d <- if (is.function(disp_fn)) tryCatch(disp_fn(cn), error = function(e) cn) else cn
+    d <- if (is.character(d) && length(d) == 1L && !is.na(d) && nzchar(d)) d else cn
+    jaspNg::jasp_decode(d)
+  }, character(1L), USE.NAMES = FALSE)
+  all(req_cols %in% disp_names)
+}
+
 .ml_deserialize_model_dataset <- function(ds) {
   if (is.null(ds)) {
     stop("Trained model dataset is NULL.", call. = FALSE)

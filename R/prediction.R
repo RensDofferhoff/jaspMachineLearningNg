@@ -196,12 +196,42 @@ mlPrediction <- jaspNg::jasp_analysis(
   primary_ds <- jaspNg::jasp_resolve_dataset(datasets, slot = "data", index = 1L, fallback_first = TRUE)
   model_ds <- jaspNg::jasp_resolve_dataset(datasets, slot = "trainedModel")
 
-  if (is.null(model_ds)) {
+  if (!.ml_is_trained_model_dataset(model_ds)) {
+    if (.ml_is_trained_model_dataset(primary_ds)) {
+      p_cols <- if (!is.null(primary_ds$fingerprints$ordered_fields) &&
+                    length(primary_ds$fingerprints$ordered_fields) > 0L) {
+        primary_ds$fingerprints$ordered_fields
+      } else {
+        primary_ds$columns
+      }
+      swapped_bundle <- tryCatch(.ml_deserialize_model_dataset(primary_ds$select(p_cols)), error = function(e) NULL)
+      if (!is.null(swapped_bundle)) {
+        .ml_pred_emit_summary_table(
+          report, swapped_bundle, n_new = NULL,
+          missing_vars = as.character(swapped_bundle$predictor_displays),
+          unused_vars = character(0)
+        )
+      }
+      report$callout(
+        id = "prediction_hint",
+        content = "The dataset currently bound to 'data' is a trained model, while 'trainedModel' is missing or not a trained model. Please bind the saved model dataset to the 'trainedModel' slot and bind your new observations to the 'data' slot.",
+        level = "info",
+        title = "Bind Trained Model to 'trainedModel' Slot"
+      )
+      return(report)
+    }
+
     report$callout(
       id = "prediction_hint",
       content = "Attach a saved trained model dataset to the optional 'trainedModel' input slot (exported via 'Save trained model' in any Regression or Classification analysis) and select the matching feature columns.",
       level = "info",
       title = "Trained Model Required"
+    )
+    report$table(
+      id = "model_summary",
+      title = "Loaded Model",
+      columns = list(jaspNg::jasp_col("method", "Method", "string")),
+      rows = list()
     )
     return(report)
   }
