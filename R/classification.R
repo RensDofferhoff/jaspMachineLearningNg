@@ -297,18 +297,47 @@
 }
 
 # Build Andrews curves data.frame across [-pi, pi]
+# Keep total rows <= 2,950 (< 3,000 Arrow sidecar threshold) so standalone
+# Vega-Lite specs always carry inline curve data rather than relative URLs.
 .ml_build_andrews_df <- function(df, predictor_safes, target_safe, set_seed, seed,
-                                 max_obs = 100L, n_pts = 60L) {
+                                 max_obs = 60L, n_pts = 49L) {
   n <- nrow(df)
+  n_pts <- max(16L, as.integer(n_pts))
+  max_obs_eff <- min(as.integer(max_obs), max(1L, as.integer(floor(2950L / n_pts))))
+  y_all <- as.character(df[[target_safe]])
   idx <- jaspNg::jasp_with_optional_seed(set_seed, seed, {
-    if (n > max_obs) sample.int(n, size = max_obs) else seq_len(n)
+    if (n <= max_obs_eff) {
+      seq_len(n)
+    } else {
+      # Stratified sampling across classes so every observed class stays well represented
+      cls_u <- unique(y_all)
+      counts <- vapply(cls_u, function(cl) sum(y_all == cl), integer(1L))
+      alloc <- pmax(1L, as.integer(round(max_obs_eff * counts / sum(counts))))
+      while (sum(alloc) > max_obs_eff) {
+        big <- which.max(alloc)
+        if (alloc[big] <= 1L) break
+        alloc[big] <- alloc[big] - 1L
+      }
+      while (sum(alloc) < max_obs_eff) {
+        room <- counts - alloc
+        if (all(room <= 0L)) break
+        add_i <- which.max(room)
+        alloc[add_i] <- alloc[add_i] + 1L
+      }
+      picks <- unlist(lapply(seq_along(cls_u), function(i) {
+        pool <- which(y_all == cls_u[i])
+        k <- min(length(pool), alloc[i])
+        if (k <= 0L) integer(0) else sample(pool, size = k)
+      }), use.names = FALSE)
+      sort(picks)
+    }
   })
   x_mat <- matrix(0, nrow = length(idx), ncol = length(predictor_safes))
   for (j in seq_along(predictor_safes)) {
     col_v <- df[[predictor_safes[j]]][idx]
     x_mat[, j] <- as.numeric(col_v)
   }
-  y_chr <- as.character(df[[target_safe]][idx])
+  y_chr <- y_all[idx]
   t_seq <- seq(-pi, pi, length.out = n_pts)
   m <- ncol(x_mat)
 
@@ -717,7 +746,11 @@
         df = prep$df, predictor_safes = prep$predictor_safes, target_safe = prep$target_safe,
         set_seed = opts$set_seed, seed = opts$seed
       )
-      p_and <- .ml_plot_andrews_curves(and_df, target_label = prep$target_display)
+      p_and <- .ml_plot_andrews_curves(
+        and_df,
+        target_label = prep$target_display,
+        class_levels = prep$target_levels
+      )
       report$plot(id = "andrews_curve_plot", title = "Andrews Curves Plot",
                   spec_or_chart = p_and, width = 480L, height = 320L)
     }

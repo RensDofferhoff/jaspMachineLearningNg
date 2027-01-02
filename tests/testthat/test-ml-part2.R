@@ -1162,6 +1162,61 @@ test_that("Layer 3 (Part 2): D11 _end tokens + numeric-level target/factors + QM
   expect_equal(length(.ml2_find_output_columns(r_pred_d11)), 3L) # 1 hard + 2 probs
 })
 
+test_that("Layer 2: Boosting Andrews Curves embeds non-empty inline data, line marks, and preserves factor level order", {
+  set.seed(2026L)
+  n_per <- 30L
+  lvls <- c("Zebra", "Alpha", "Middle")
+  df <- data.frame(
+    cls3 = factor(rep(lvls, each = n_per), levels = lvls),
+    f1   = c(stats::rnorm(n_per, -2.6, 0.65), stats::rnorm(n_per,  0.0, 0.65), stats::rnorm(n_per,  2.8, 0.65)),
+    f2   = c(stats::rnorm(n_per, -2.0, 0.65), stats::rnorm(n_per,  2.8, 0.65), stats::rnorm(n_per, -1.6, 0.65)),
+    f3   = c(stats::rnorm(n_per,  1.8, 0.65), stats::rnorm(n_per, -2.2, 0.65), stats::rnorm(n_per,  2.0, 0.65)),
+    f4   = c(stats::rnorm(n_per, -2.0, 0.65), stats::rnorm(n_per,  2.2, 0.65), stats::rnorm(n_per,  1.6, 0.65))
+  )
+  td <- tempfile("ml_andrews_")
+  dir.create(td, recursive = TRUE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  ds <- jaspNg::jasp_test_dataset(df, dest_dir = td)
+
+  res <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlClassificationBoosting, ds,
+    options = list(
+      target = "cls3", predictors = list("f1", "f2", "f3", "f4"),
+      scaleVariables = TRUE, holdoutData = "holdoutManual", testDataManual = 0.2,
+      modelOptimization = "manual", noOfTrees = 20L, shrinkage = 0.1,
+      interactionDepth = 2L, minObservationsInNode = 5L, baggingFraction = 0.6,
+      setSeed = TRUE, seed = 42L, andrewsCurve = TRUE
+    )
+  )
+  jaspNg::expect_valid_document(res$document)
+  p_and <- .ml2_find_node(res$document, "andrews_curve_plot", "plot")
+  expect_false(is.null(p_and))
+  spec <- p_and$spec
+
+  # Must carry inline data$values (<= 3,000 rows), never an unresolvable Arrow URL
+  expect_null(spec$data$url)
+  expect_false(is.null(spec$data$values))
+  vals <- spec$data$values
+  n_rows <- if (is.data.frame(vals)) nrow(vals) else length(vals)
+  expect_gt(n_rows, 500L)
+  expect_lte(n_rows, 3000L)
+
+  expect_identical(spec$mark$type, "line")
+  expect_true(isTRUE(spec$mark$clip))
+  expect_identical(spec$encoding$x$field, "t")
+  expect_identical(spec$encoding$y$field, "value")
+  expect_identical(spec$encoding$detail$field, "obs_id")
+  expect_identical(as.character(spec$encoding$color$scale$domain), lvls)
+  expect_identical(as.character(spec$encoding$color$sort), lvls)
+
+  # All 3 classes must appear with finite curves spanning [-pi, pi]
+  cls_seen <- if (is.data.frame(vals)) unique(as.character(vals$class_label)) else unique(vapply(vals, `[[`, character(1L), "class_label"))
+  y_seen <- if (is.data.frame(vals)) as.numeric(vals$value) else vapply(vals, `[[`, numeric(1L), "value")
+  expect_setequal(cls_seen, lvls)
+  expect_true(all(is.finite(y_seen)))
+  expect_gt(diff(range(y_seen)), 1.0)
+})
+
 test_that("Layer 3 (Part 2): zero Rplots.pdf leaks created during full Part 2 run", {
   expect_false(file.exists(file.path(getwd(), "Rplots.pdf")))
   expect_false(file.exists("/home/sp42/jasp-desktop/Rplots.pdf"))

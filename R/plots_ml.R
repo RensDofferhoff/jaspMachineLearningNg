@@ -465,22 +465,71 @@
   )
 }
 
-# ── 11. Density-Based Clustering k-Distance Plot (via jg_curve_with_bands) ────
+# ── 11. Density-Based Clustering k-Distance Plot ──────────────────────────────
 
 .ml_plot_k_distance <- function(knn_dist_sorted, min_core_points, eps_val,
-                                y_knee = NULL, width = 440L, height = 320L) {
-  df <- data.frame(idx = seq_along(knn_dist_sorted), dist = as.numeric(knn_dist_sorted))
-  hl <- data.frame(y = as.numeric(eps_val), label = sprintf("Epsilon = %.2f", eps_val), stringsAsFactors = FALSE)
-  if (!is.null(y_knee) && is.finite(y_knee)) {
-    hl <- rbind(hl, data.frame(y = as.numeric(y_knee), label = sprintf("Max curvature = %.2f", y_knee), stringsAsFactors = FALSE))
-  }
-  jaspGraphsNg::jg_curve_with_bands(
-    df      = df, x = "idx", y = "dist",
-    hlines  = hl,
-    x_label = "Points Sorted by Distance",
-    y_label = sprintf("%d-Nearest Neighbors Distance", as.integer(min_core_points)),
-    width   = width, height = height
+                                y_knee = NULL, width = 440L, height = 300L) {
+  dists <- as.numeric(knn_dist_sorted)
+  df <- data.frame(
+    pt_order = seq_along(dists),
+    x        = as.numeric(seq_along(dists)),
+    y        = dists,
+    stringsAsFactors = FALSE
   )
+  y_title <- sprintf("%d-Nearest Neighbors Distance", as.integer(min_core_points))
+
+  ref_labels <- sprintf("Selected epsilon (%.2f)", as.numeric(eps_val))
+  ref_vals   <- as.numeric(eps_val)
+  if (!is.null(y_knee) && is.finite(y_knee)) {
+    ref_labels <- c(sprintf("Maximum curvature (%.2f)", as.numeric(y_knee)), ref_labels)
+    ref_vals   <- c(as.numeric(y_knee), ref_vals)
+  }
+  ref_df <- data.frame(
+    value     = ref_vals,
+    reference = ref_labels,
+    stringsAsFactors = FALSE
+  )
+
+  y_max <- max(c(dists, ref_vals), na.rm = TRUE)
+  if (!is.finite(y_max) || y_max <= 0) y_max <- 1
+  y_brks <- jaspGraphsNg::jg_pretty_breaks(0, y_max, n = 5L)
+  y_dom <- c(min(0, min(y_brks)), max(y_max, max(y_brks)))
+  y_scale <- jaspGraphsNg::vl_scale(domain = y_dom)
+
+  curve_layer <- jaspGraphsNg::vl_chart(df) |>
+    jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x     = jaspGraphsNg::vl_q("x", title = "Points Sorted by Distance"),
+      y     = jaspGraphsNg::vl_q("y", title = y_title, scale = y_scale),
+      order = jaspGraphsNg::vl_q("pt_order"),
+      tooltip = list(
+        jaspGraphsNg::vl_tooltip("x:Q", title = "Sorted Point", format = "d"),
+        jaspGraphsNg::vl_tooltip("y:Q", title = "k-NN Distance", format = ".4f")
+      )
+    )
+
+  c_scale <- jaspGraphsNg::jg_discrete_color_scale(ref_labels)
+  rules_layer <- jaspGraphsNg::vl_chart(ref_df) |>
+    jaspGraphsNg::vl_mark_rule(strokeDash = c(5, 4), strokeWidth = 1.5, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      y     = jaspGraphsNg::vl_q("value", title = y_title, scale = y_scale),
+      color = jaspGraphsNg::vl_n(
+        "reference",
+        title  = "Reference",
+        sort   = I(ref_labels),
+        scale  = c_scale,
+        legend = jaspGraphsNg::vl_legend(title = "Reference", labelLimit = 240L)
+      ),
+      tooltip = list(
+        jaspGraphsNg::vl_tooltip("reference:N", title = "Reference"),
+        jaspGraphsNg::vl_tooltip("value:Q", title = "Value", format = ".4f")
+      )
+    )
+
+  jaspGraphsNg::vl_layer(list(curve_layer, rules_layer)) |>
+    jaspGraphsNg::vl_resolve_scale(color = "shared") |>
+    jaspGraphsNg::vl_resolve_legend(color = "shared") |>
+    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
 # ── 12. t-SNE 2D Cluster Scatter Plot ─────────────────────────────────────────
@@ -723,11 +772,12 @@
     legend = jaspGraphsNg::vl_legend(title = "Cluster")
   )
   x_enc <- jaspGraphsNg::vl_q("x", title = "Value", scale = jaspGraphsNg::vl_scale(zero = FALSE))
+  y_area_enc <- jaspGraphsNg::vl_q("density", title = "Density", stack = FALSE)
   y_enc <- jaspGraphsNg::vl_q("density", title = "Density")
 
   area_layer <- jaspGraphsNg::vl_chart() |>
     jaspGraphsNg::vl_mark_area(opacity = 0.38, clip = TRUE) |>
-    jaspGraphsNg::vl_encode(x = x_enc, y = y_enc, color = c_enc)
+    jaspGraphsNg::vl_encode(x = x_enc, y = y_area_enc, color = c_enc)
   line_layer <- jaspGraphsNg::vl_chart() |>
     jaspGraphsNg::vl_mark_line(strokeWidth = 1.5, clip = TRUE) |>
     jaspGraphsNg::vl_encode(
@@ -756,11 +806,12 @@
     legend = jaspGraphsNg::vl_legend(title = "Cluster")
   )
   x_enc <- jaspGraphsNg::vl_q("x", title = feature_label, scale = jaspGraphsNg::vl_scale(zero = FALSE))
+  y_area_enc <- jaspGraphsNg::vl_q("density", title = "Density", stack = FALSE)
   y_enc <- jaspGraphsNg::vl_q("density", title = "Density")
 
   area_layer <- jaspGraphsNg::vl_chart(df) |>
     jaspGraphsNg::vl_mark_area(opacity = 0.4, clip = TRUE) |>
-    jaspGraphsNg::vl_encode(x = x_enc, y = y_enc, color = c_enc)
+    jaspGraphsNg::vl_encode(x = x_enc, y = y_area_enc, color = c_enc)
   line_layer <- jaspGraphsNg::vl_chart(df) |>
     jaspGraphsNg::vl_mark_line(strokeWidth = 1.6, clip = TRUE) |>
     jaspGraphsNg::vl_encode(
@@ -860,17 +911,25 @@
 # ── 18. Andrews Curves Plot (Fourier expansion across [-pi, pi]) ──────────────
 
 .ml_plot_andrews_curves <- function(andrews_df, target_label = "Class",
+                                    class_levels = NULL,
                                     width = 480L, height = 320L) {
-  cls_dom <- unique(as.character(andrews_df$class_label))
+  obs_dom <- unique(as.character(andrews_df$class_label))
+  cls_dom <- if (!is.null(class_levels) && length(class_levels) > 0L) {
+    unique(c(as.character(class_levels), obs_dom))
+  } else {
+    obs_dom
+  }
   jaspGraphsNg::vl_chart(andrews_df) |>
     jaspGraphsNg::vl_mark_line(strokeWidth = 1.1, opacity = 0.45, clip = TRUE) |>
     jaspGraphsNg::vl_encode(
       x      = jaspGraphsNg::vl_q("t", title = "t", scale = jaspGraphsNg::vl_scale(domain = c(-pi, pi))),
       y      = jaspGraphsNg::vl_q("value", title = "f(t)"),
       color  = jaspGraphsNg::vl_n("class_label", title = target_label,
+                                  sort = I(cls_dom),
                                   scale = jaspGraphsNg::jg_discrete_color_scale(cls_dom),
-                                  legend = jaspGraphsNg::vl_legend(title = target_label)),
+                                  legend = jaspGraphsNg::vl_legend(title = target_label, symbolOpacity = 1)),
       detail = jaspGraphsNg::vl_n("obs_id"),
+      order  = jaspGraphsNg::vl_q("t"),
       tooltip = list(
         jaspGraphsNg::vl_tooltip("class_label:N", title = target_label),
         jaspGraphsNg::vl_tooltip("t:Q", format = ".2f"),
@@ -978,10 +1037,11 @@
     kdf <- .ml_kde_by_group_df(ld_mat[, col_idx], cl_chr, group_levels = cl_dom, n_grid = 80L)
     names(kdf)[names(kdf) == "group"] <- "class_label"
     x_enc <- jaspGraphsNg::vl_q("x", title = ld_names[col_idx], scale = jaspGraphsNg::vl_scale(zero = FALSE))
+    y_area_enc <- jaspGraphsNg::vl_q("density", title = "Density", stack = FALSE)
     y_enc <- jaspGraphsNg::vl_q("density", title = "Density")
     a_layer <- jaspGraphsNg::vl_chart(kdf) |>
       jaspGraphsNg::vl_mark_area(opacity = 0.35, clip = TRUE) |>
-      jaspGraphsNg::vl_encode(x = x_enc, y = y_enc, color = c_enc)
+      jaspGraphsNg::vl_encode(x = x_enc, y = y_area_enc, color = c_enc)
     l_layer <- jaspGraphsNg::vl_chart(kdf) |>
       jaspGraphsNg::vl_mark_line(strokeWidth = 1.6, clip = TRUE) |>
       jaspGraphsNg::vl_encode(

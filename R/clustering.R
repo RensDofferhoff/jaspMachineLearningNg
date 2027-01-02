@@ -393,40 +393,36 @@ mlClusteringDensityBasedOptions <- do.call(jaspNg::jasp_options, c(
   )
 ))
 
-# Bounded-depth curvature cutoff using Savitzky-Golay filter (`signal::sgolayfilt`)
-.ml_dbscan_find_cutoff <- function(x, y, depth = 0L) {
-  if (depth > 4L) return(NA_real_)
-  if (length(x) < 7L || any(!is.finite(x)) || any(!is.finite(y)) || length(unique(y)) < 3L) {
+# Non-recursive Kneedle elbow detector (max perpendicular distance to the
+# normalized start-to-end chord; immune to Savitzky-Golay endpoint artifacts).
+.ml_dbscan_find_cutoff <- function(x, y) {
+  x <- as.numeric(x)
+  y <- as.numeric(y)
+  ok <- is.finite(x) & is.finite(y)
+  x <- x[ok]
+  y <- y[ok]
+  n <- length(y)
+  if (n < 5L || length(unique(y)) < 3L) return(NA_real_)
+  ord <- order(x)
+  x <- x[ord]
+  y <- y[ord]
+  x_span <- x[n] - x[1L]
+  y_span <- y[n] - y[1L]
+  if (!is.finite(x_span) || x_span <= 0 || !is.finite(y_span) || abs(y_span) <= 1e-12) {
     return(NA_real_)
   }
-  new_x <- seq(min(x), max(x), length.out = length(x))
-  sp <- tryCatch(stats::smooth.spline(x, y), error = function(e) NULL)
-  if (is.null(sp)) return(NA_real_)
-  new_y <- as.numeric(stats::predict(sp, new_x)$y)
-  n_pts <- length(new_x)
-  ts <- (max(new_x) - min(new_x)) / n_pts
-  if (!is.finite(ts) || ts <= 0) return(NA_real_)
-  fl <- min(if (n_pts %% 2L == 0L) n_pts - 1L else n_pts, 7L)
-  if (fl <= 3L) return(NA_real_)
-  d1 <- signal::sgolayfilt(new_y, p = 3L, n = fl, ts = ts, m = 1L)
-  d2 <- signal::sgolayfilt(new_y, p = 3L, n = fl, ts = ts, m = 2L)
-  pick_sign <- function(v) {
-    idx <- which.max(abs(v))
-    sign(v[idx])
+  xs <- (x - x[1L]) / x_span
+  ys <- (y - y[1L]) / y_span
+  # For an increasing convex k-distance curve, the elbow maximizes (xs - ys)
+  # strictly inside the interior (endpoints have xs - ys == 0).
+  diff_v <- xs - ys
+  if (max(diff_v) <= 0) {
+    diff_v <- abs(diff_v)
   }
-  s1 <- pick_sign(d1); s2 <- pick_sign(d2)
-  xs <- 1; ys <- 1
-  if (s1 == -1 && s2 == -1) xs <- -1
-  else if (s1 == -1 && s2 == 1) ys <- -1
-  else if (s1 == 1 && s2 == 1) { xs <- -1; ys <- -1 }
-  if (xs == -1 || ys == -1) {
-    res <- .ml_dbscan_find_cutoff(xs * x, ys * y, depth = depth + 1L)
-    return(if (is.finite(res)) ys * res else NA_real_)
-  }
-  curv <- abs(d2) / (1 + d1^2)^1.5
-  idx_max <- which.max(curv)
-  if (length(idx_max) == 0L || !is.finite(new_y[idx_max])) return(NA_real_)
-  as.numeric(new_y[idx_max])
+  interior <- 2:(n - 1L)
+  idx_max <- interior[which.max(diff_v[interior])]
+  val <- as.numeric(y[idx_max])
+  if (is.finite(val)) val else NA_real_
 }
 
 .ml_clust_dbscan_step <- jaspNg::jasp_step(cache = "auto") %jasp%

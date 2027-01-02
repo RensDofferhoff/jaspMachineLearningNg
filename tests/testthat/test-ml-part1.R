@@ -751,6 +751,74 @@ test_that("Layer 1: mlClusteringDensityBased matches dbscan + kDistancePlot & 0-
   expect_equal(sum_tbl$rows[[1L]]$clusters, 0L)
 })
 
+test_that("Layer 1: DBSCAN k-distance elbow is interior (~0.56-0.57, not curve endpoint) with clean legend rules", {
+  # Direct curvature elbow detector test on realistic 90-point convex k-NN distance curve
+  # (mirroring the 3-cluster clust_dbscan_clean scenario where max is ~0.87 and elbow is ~0.56-0.57)
+  knn_clean <- c(
+    0.3000, 0.3006, 0.3012, 0.3193, 0.3198, 0.3225, 0.3272, 0.3341, 0.3365, 0.3399,
+    0.3504, 0.3545, 0.3705, 0.3705, 0.3710, 0.3722, 0.3763, 0.3784, 0.3795, 0.3795,
+    0.3818, 0.3829, 0.3916, 0.3929, 0.3944, 0.3955, 0.4012, 0.4021, 0.4061, 0.4104,
+    0.4150, 0.4161, 0.4186, 0.4260, 0.4376, 0.4437, 0.4442, 0.4442, 0.4475, 0.4498,
+    0.4507, 0.4539, 0.4582, 0.4585, 0.4692, 0.4692, 0.4716, 0.4716, 0.4748, 0.4753,
+    0.4773, 0.4895, 0.4897, 0.5082, 0.5104, 0.5144, 0.5171, 0.5171, 0.5230, 0.5262,
+    0.5279, 0.5348, 0.5408, 0.5435, 0.5436, 0.5546, 0.5572, 0.5589, 0.5685, 0.5769,
+    0.6182, 0.6247, 0.6285, 0.6397, 0.6423, 0.6430, 0.6444, 0.6594, 0.6730, 0.6777,
+    0.6999, 0.7013, 0.7132, 0.7160, 0.7339, 0.7485, 0.7767, 0.8286, 0.8530, 0.8696
+  )
+  y_knee <- jaspMachineLearningNg:::.ml_dbscan_find_cutoff(seq_along(knn_clean), knn_clean)
+  expect_true(is.finite(y_knee))
+  expect_gte(y_knee, 0.54)
+  expect_lte(y_knee, 0.59)
+  expect_lt(y_knee, max(knn_clean) - 0.15)
+
+  # Full mlClusteringDensityBased run on well-separated 3-cluster data
+  set.seed(2026L)
+  n_per <- 30L
+  df_c <- data.frame(
+    f1 = c(stats::rnorm(n_per, -2.6, 0.65), stats::rnorm(n_per,  0.0, 0.65), stats::rnorm(n_per,  2.8, 0.65)),
+    f2 = c(stats::rnorm(n_per, -2.0, 0.65), stats::rnorm(n_per,  2.8, 0.65), stats::rnorm(n_per, -1.6, 0.65)),
+    f3 = c(stats::rnorm(n_per,  1.8, 0.65), stats::rnorm(n_per, -2.2, 0.65), stats::rnorm(n_per,  2.0, 0.65)),
+    f4 = c(stats::rnorm(n_per, -2.0, 0.65), stats::rnorm(n_per,  2.2, 0.65), stats::rnorm(n_per,  1.6, 0.65))
+  )
+  td <- tempfile("ml_db_elbow_")
+  dir.create(td, recursive = TRUE)
+  on.exit(unlink(td, recursive = TRUE, force = TRUE), add = TRUE)
+  ds <- jaspNg::jasp_test_dataset(df_c, dest_dir = td)
+
+  res <- jaspNg::jasp_run_analysis(
+    jaspMachineLearningNg::mlClusteringDensityBased, ds,
+    options = list(
+      predictors = list("f1", "f2", "f3", "f4"),
+      scaleVariables = TRUE,
+      epsilonNeighborhoodSize = 0.95,
+      minCorePoints = 4L,
+      distance = "normalDensities",
+      kDistancePlot = TRUE
+    )
+  )
+  jaspNg::expect_valid_document(res$document)
+  plots <- .ml_collect_plots(res$document)
+  kd_plot <- Filter(function(p) identical(p$id, "k_distance_plot"), plots)[[1L]]
+  spec <- kd_plot$spec
+  expect_true(is.list(spec$layer))
+  mark_types <- vapply(spec$layer, function(l) l$mark$type, character(1L))
+  expect_identical(mark_types, c("line", "rule"))
+
+  curve_vals <- spec$layer[[1L]]$data$values
+  curve_y <- if (is.data.frame(curve_vals)) curve_vals$y else vapply(curve_vals, `[[`, numeric(1L), "y")
+  rule_vals <- spec$layer[[2L]]$data$values
+  rule_ref <- if (is.data.frame(rule_vals)) as.character(rule_vals$reference) else vapply(rule_vals, `[[`, character(1L), "reference")
+  rule_y <- if (is.data.frame(rule_vals)) as.numeric(rule_vals$value) else vapply(rule_vals, `[[`, numeric(1L), "value")
+
+  expect_true(any(grepl("^Maximum curvature \\(", rule_ref)))
+  expect_true(any(grepl("^Selected epsilon \\(0\\.95\\)", rule_ref)))
+  mc_y <- rule_y[grepl("^Maximum curvature", rule_ref)][1L]
+  expect_true(is.finite(mc_y))
+  expect_gt(mc_y, min(curve_y))
+  expect_lt(mc_y, max(curve_y) - 0.1 * (max(curve_y) - min(curve_y)))
+  expect_equal(spec$layer[[1L]]$encoding$y$scale$domain[[1L]], 0)
+})
+
 test_that("Layer 1: mlClusteringRandomForest matches unsupervised randomForest + Gini & soft memberships", {
   df <- .ml_test_debug_df()
   td <- tempfile("ml_crf_")
