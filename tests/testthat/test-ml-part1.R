@@ -1101,7 +1101,7 @@ test_that("Wave 4 P1: visual parity fixes across ML plots (trees, NN, KNN/elbow,
   expect_identical(marks_pl, c("area", "line", "rule"))
   expect_identical(pl_raw$layer[[3L]]$encoding$color$legend$title, "Selection")
 
-  # 4. Decision tree: rounded boxed rect nodes + clipped edges + zero legend conflict
+  # 4. Decision tree: rounded boxed rect nodes + clipped edges + split threshold labels + zero legend conflict
   fit_dt <- rpart::rpart(Species ~ Sepal.Length + Petal.Length, data = iris, control = rpart::rpart.control(cp = 0.02))
   s2d <- stats::setNames(c("Sepal.Length", "Petal.Length"), c("Sepal.Length", "Petal.Length"))
   p_dt <- jaspMachineLearningNg:::.ml_plot_decision_tree(fit_dt, s2d, purpose = "classification")
@@ -1110,6 +1110,11 @@ test_that("Wave 4 P1: visual parity fixes across ML plots (trees, NN, KNN/elbow,
   expect_identical(marks_dt, c("rule", "rect", "text"))
   expect_identical(pdt$layer[[2L]]$encoding$fill$legend$title, "Node")
   expect_identical(pdt$layer[[2L]]$encoding$stroke$legend$title, "Node")
+  dt_nodes <- pdt$layer[[2L]]$data$values
+  split_labels <- dt_nodes$label[dt_nodes$kind == "Split"]
+  expect_true(length(split_labels) >= 2L)
+  expect_true(all(grepl("[<\u2264\u2265>=]", split_labels)))
+  expect_true(all(grepl("[0-9]", sub("\nn = .*", "", split_labels))))
 
   # 5. Neural network: clipped edges & non-overlapping label alignments
   w_df <- data.frame(

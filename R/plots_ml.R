@@ -476,12 +476,21 @@
   }
   compute_x(1L)
 
-  raw_labs <- tryCatch(stats::labels(fit, minlength = 0L), error = function(e) rep("", nrow(fr)))
-  decoded_labs <- jaspNg::jasp_decode_aliases(as.character(raw_labs), alias_map = safe_to_display)
-  trim_rule <- function(txt, max_ch = 20L) {
+  raw_labs <- tryCatch(base::labels(fit, digits = 3L, minlength = 0L), error = function(e) rep("", nrow(fr)))
+  format_raw_rule <- function(txt) {
+    if (is.na(txt) || !nzchar(txt) || identical(txt, "root")) return("")
+    s <- trimws(as.character(txt))
+    m <- regexec("^([A-Za-z0-9_.]+)(<=|>=|<|>|=)\\s*(.*)$", s)
+    parts <- regmatches(s, m)[[1L]]
+    if (length(parts) != 4L) return(s)
+    op <- switch(parts[3L], "<=" = "\u2264", ">=" = "\u2265", parts[3L])
+    sprintf("%s %s %s", parts[2L], op, trimws(parts[4L]))
+  }
+  formatted_raw <- vapply(as.character(raw_labs), format_raw_rule, character(1L), USE.NAMES = FALSE)
+  decoded_labs <- jaspNg::jasp_decode_aliases(formatted_raw, alias_map = safe_to_display)
+  trim_rule <- function(txt, max_ch = 22L) {
     if (is.na(txt) || !nzchar(txt)) return("")
-    txt <- gsub("([<>]=?|==)\\s*", " \\1 ", trimws(txt))
-    txt <- gsub("\\s+", " ", txt)
+    txt <- gsub("\\s+", " ", trimws(txt))
     if (nchar(txt) > max_ch) paste0(substr(txt, 1L, max_ch - 3L), "...") else txt
   }
 
