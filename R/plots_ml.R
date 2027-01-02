@@ -318,7 +318,12 @@
     jaspGraphsNg::vl_mark_bar(clip = TRUE) |>
     jaspGraphsNg::vl_encode(
       y = jaspGraphsNg::vl_n("variable", title = NULL, sort = I(variables)),
-      x = jaspGraphsNg::vl_q("score", title = x_label, axis = jaspGraphsNg::vl_axis(tickCount = 6L)),
+      x = jaspGraphsNg::vl_q(
+        "score",
+        title = x_label,
+        scale = jaspGraphsNg::vl_scale(nice = 6L),
+        axis  = jaspGraphsNg::vl_axis(tickCount = 6L)
+      ),
       tooltip = list(
         jaspGraphsNg::vl_tooltip("variable:N", title = "Feature"),
         jaspGraphsNg::vl_tooltip("score:Q", title = x_label, format = ".3f")
@@ -459,23 +464,6 @@
   max_depth <- max(depth)
 
   is_leaf <- as.character(fr$var) == "<leaf>"
-  leaf_counter <- 0L
-  x_pos <- stats::setNames(rep(NA_real_, length(node_ids)), as.character(node_ids))
-
-  compute_x <- function(nid) {
-    key <- as.character(nid)
-    idx <- match(nid, node_ids)
-    if (is.na(idx)) return(NA_real_)
-    if (is_leaf[idx]) {
-      leaf_counter <<- leaf_counter + 1L
-      x_pos[[key]] <<- as.numeric(leaf_counter)
-      return(x_pos[[key]])
-    }
-    x_pos[[key]] <<- mean(c(compute_x(2L * nid), compute_x(2L * nid + 1L)), na.rm = TRUE)
-    x_pos[[key]]
-  }
-  compute_x(1L)
-
   raw_labs <- tryCatch(base::labels(fit, digits = 3L, minlength = 0L), error = function(e) rep("", nrow(fr)))
   format_raw_rule <- function(txt) {
     if (is.na(txt) || !nzchar(txt) || identical(txt, "root")) return("")
@@ -494,6 +482,46 @@
     if (nchar(txt) > max_ch) paste0(substr(txt, 1L, max_ch - 3L), "...") else txt
   }
 
+  # Keep numeric split inequalities consistent (`<` / `<=` on the visual left "Yes" branch):
+  # rpart places `>=` on child 2*nid when ncat == +1; swap visual left/right subtrees faithfully
+  # so the displayed `<` rule and child predictions remain 100% consistent.
+  is_ge_rule <- function(txt) !is.na(txt) && grepl("^[A-Za-z0-9_.]+>=?", trimws(as.character(txt)))
+  is_lt_rule <- function(txt) !is.na(txt) && grepl("^[A-Za-z0-9_.]+<=?", trimws(as.character(txt)))
+  swap_map <- stats::setNames(rep(FALSE, length(node_ids)), as.character(node_ids))
+  for (i in seq_len(nrow(fr))) {
+    if (is_leaf[i]) next
+    nid <- node_ids[i]
+    li <- match(2L * nid, node_ids)
+    ri <- match(2L * nid + 1L, node_ids)
+    if (!is.na(li) && !is.na(ri) && is_ge_rule(raw_labs[li]) && is_lt_rule(raw_labs[ri])) {
+      swap_map[[as.character(nid)]] <- TRUE
+    }
+  }
+
+  leaf_counter <- 0L
+  x_pos <- stats::setNames(rep(NA_real_, length(node_ids)), as.character(node_ids))
+
+  compute_x <- function(nid) {
+    key <- as.character(nid)
+    idx <- match(nid, node_ids)
+    if (is.na(idx)) return(NA_real_)
+    if (is_leaf[idx]) {
+      leaf_counter <<- leaf_counter + 1L
+      x_pos[[key]] <<- as.numeric(leaf_counter)
+      return(x_pos[[key]])
+    }
+    if (isTRUE(swap_map[[key]])) {
+      xl <- compute_x(2L * nid + 1L)
+      xr <- compute_x(2L * nid)
+    } else {
+      xl <- compute_x(2L * nid)
+      xr <- compute_x(2L * nid + 1L)
+    }
+    x_pos[[key]] <<- mean(c(xl, xr), na.rm = TRUE)
+    x_pos[[key]]
+  }
+  compute_x(1L)
+
   ylevels <- attr(fit, "ylevels")
   node_labels <- character(nrow(fr))
   tt_labels   <- character(nrow(fr))
@@ -509,8 +537,10 @@
       node_labels[i] <- sprintf("%s\nn = %d", top_line, n_i)
       tt_labels[i]   <- sprintf("%s (n=%d)", pred_lbl, n_i)
     } else {
-      # Use left child's decoded split rule when available so split boxes show e.g. "f4 < 0.12"
-      left_idx <- match(2L * node_ids[i], node_ids)
+      # Use the visual-left ("Yes") child's decoded split rule (always `<` for numeric splits)
+      nid <- node_ids[i]
+      vis_left_id <- if (isTRUE(swap_map[[as.character(nid)]])) 2L * nid + 1L else 2L * nid
+      left_idx <- match(vis_left_id, node_ids)
       rule_txt <- if (!is.na(left_idx) && nzchar(decoded_labs[left_idx])) decoded_labs[left_idx] else ""
       sv <- as.character(fr$var[i])
       disp_v <- unname(safe_to_display[[sv]] %||% sv)
@@ -537,14 +567,21 @@
   child_idx <- child_idx[keep]
   parent_ids <- parent_ids[keep]
   edges_df <- if (length(child_idx) > 0L) {
+    c_ids <- node_ids[child_idx]
+    branch_lbl <- vapply(seq_along(c_ids), function(k) {
+      pid <- parent_ids[k]
+      vis_left <- if (isTRUE(swap_map[[as.character(pid)]])) 2L * pid + 1L else 2L * pid
+      if (c_ids[k] == vis_left) "Yes" else "No"
+    }, character(1L), USE.NAMES = FALSE)
     data.frame(
-      from = as.character(parent_ids),
-      to   = as.character(node_ids[child_idx]),
-      rule = vapply(decoded_labs[child_idx], trim_rule, character(1L), USE.NAMES = FALSE),
+      from   = as.character(parent_ids),
+      to     = as.character(c_ids),
+      rule   = vapply(decoded_labs[child_idx], trim_rule, character(1L), USE.NAMES = FALSE),
+      branch = branch_lbl,
       stringsAsFactors = FALSE
     )
   } else {
-    data.frame(from = character(0), to = character(0), rule = character(0), stringsAsFactors = FALSE)
+    data.frame(from = character(0), to = character(0), rule = character(0), branch = character(0), stringsAsFactors = FALSE)
   }
   list(nodes = nodes_df, edges = edges_df, max_depth = max_depth, n_leaves = leaf_counter)
 }
@@ -582,18 +619,22 @@
   kind_ord <- c("Split", "Leaf")
 
   layers <- list()
+  edge_lbl_layers <- list()
   if (nrow(lay$edges) > 0L) {
     idx_f <- match(lay$edges$from, nd$id)
     idx_t <- match(lay$edges$to, nd$id)
     ok_e <- !is.na(idx_f) & !is.na(idx_t)
     if (any(ok_e)) {
       edf <- data.frame(
-        x  = nd$x[idx_f[ok_e]],
-        y  = nd$y[idx_f[ok_e]] - box_hy,
-        x2 = nd$x[idx_t[ok_e]],
-        y2 = nd$y[idx_t[ok_e]] + box_hy,
+        x      = nd$x[idx_f[ok_e]],
+        y      = nd$y[idx_f[ok_e]] - box_hy,
+        x2     = nd$x[idx_t[ok_e]],
+        y2     = nd$y[idx_t[ok_e]] + box_hy,
+        branch = as.character(lay$edges$branch[ok_e]),
         stringsAsFactors = FALSE
       )
+      edf$mx <- 0.5 * (edf$x + edf$x2)
+      edf$my <- 0.5 * (edf$y + edf$y2)
       layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(edf) |>
         jaspGraphsNg::vl_mark_rule(strokeWidth = 1.5, opacity = 0.75, clip = TRUE) |>
         jaspGraphsNg::vl_encode(
@@ -602,6 +643,26 @@
           x2 = jaspGraphsNg::vl_field("x2"),
           y2 = jaspGraphsNg::vl_field("y2")
         )
+      yes_df <- edf[edf$branch == "Yes", , drop = FALSE]
+      no_df  <- edf[edf$branch == "No",  , drop = FALSE]
+      if (nrow(yes_df) > 0L) {
+        edge_lbl_layers[[length(edge_lbl_layers) + 1L]] <- jaspGraphsNg::vl_chart(yes_df) |>
+          jaspGraphsNg::vl_mark_text(fontSize = 9.5, fontWeight = "bold", align = "right", baseline = "bottom", dx = -7L, dy = -3L, clip = TRUE) |>
+          jaspGraphsNg::vl_encode(
+            x    = jaspGraphsNg::vl_q("mx", axis = NULL, scale = x_sc),
+            y    = jaspGraphsNg::vl_q("my", axis = NULL, scale = y_sc),
+            text = jaspGraphsNg::vl_text("branch")
+          )
+      }
+      if (nrow(no_df) > 0L) {
+        edge_lbl_layers[[length(edge_lbl_layers) + 1L]] <- jaspGraphsNg::vl_chart(no_df) |>
+          jaspGraphsNg::vl_mark_text(fontSize = 9.5, fontWeight = "bold", align = "left", baseline = "bottom", dx = 7L, dy = -3L, clip = TRUE) |>
+          jaspGraphsNg::vl_encode(
+            x    = jaspGraphsNg::vl_q("mx", axis = NULL, scale = x_sc),
+            y    = jaspGraphsNg::vl_q("my", axis = NULL, scale = y_sc),
+            text = jaspGraphsNg::vl_text("branch")
+          )
+      }
     }
   }
 
@@ -640,6 +701,8 @@
       y    = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
       text = jaspGraphsNg::vl_text("label")
     )
+
+  layers <- c(layers, edge_lbl_layers)
 
   jaspGraphsNg::vl_layer(layers) |>
     jaspGraphsNg::vl_resolve_scale(fill = "shared", stroke = "shared") |>
@@ -1145,8 +1208,24 @@
   }))
 }
 
+.ml_sort_cluster_levels <- function(clusters) {
+  if (is.factor(clusters)) {
+    lv <- levels(clusters)
+    present <- unique(as.character(clusters))
+    return(lv[lv %in% present])
+  }
+  u <- unique(as.character(clusters))
+  u <- u[!is.na(u)]
+  nums <- suppressWarnings(as.numeric(u))
+  if (length(u) > 0L && all(is.finite(nums))) {
+    u[order(nums)]
+  } else {
+    sort(u)
+  }
+}
+
 .ml_cluster_density_df <- function(mat, feature_labels, clusters, n_grid = 96L) {
-  cl_dom <- unique(as.character(clusters))
+  cl_dom <- .ml_sort_cluster_levels(clusters)
   do.call(rbind, lapply(seq_len(ncol(mat)), function(j) {
     kdf <- .ml_kde_by_group_df(mat[, j], clusters, group_levels = cl_dom, n_grid = n_grid)
     data.frame(feature = rep(feature_labels[j], nrow(kdf)), cluster = kdf$group,
@@ -1156,9 +1235,11 @@
 
 .ml_plot_cluster_densities_single <- function(mat, feature_labels, clusters) {
   df <- .ml_cluster_density_df(mat, feature_labels, clusters)
+  cl_dom <- .ml_sort_cluster_levels(clusters)
   c_enc <- jaspGraphsNg::vl_n(
     "cluster", title = "Cluster",
-    scale = jaspGraphsNg::jg_discrete_color_scale(unique(df$cluster)),
+    sort   = I(cl_dom),
+    scale  = jaspGraphsNg::jg_discrete_color_scale(cl_dom),
     legend = jaspGraphsNg::vl_legend(title = "Cluster")
   )
   x_enc <- jaspGraphsNg::vl_q("x", title = "Value", scale = jaspGraphsNg::vl_scale(zero = FALSE))
@@ -1166,7 +1247,7 @@
   y_enc <- jaspGraphsNg::vl_q("density", title = "Density")
 
   area_layer <- jaspGraphsNg::vl_chart() |>
-    jaspGraphsNg::vl_mark_area(opacity = 0.38, clip = TRUE) |>
+    jaspGraphsNg::vl_mark_area(opacity = 0.35, clip = TRUE) |>
     jaspGraphsNg::vl_encode(x = x_enc, y = y_area_enc, color = c_enc)
   line_layer <- jaspGraphsNg::vl_chart() |>
     jaspGraphsNg::vl_mark_line(strokeWidth = 1.5, clip = TRUE) |>
@@ -1181,8 +1262,13 @@
     )
 
   panel <- jaspGraphsNg::vl_layer(list(area_layer, line_layer), data = df) |>
-    jaspGraphsNg::vl_properties(width = 420L, height = 135L)
-  jaspGraphsNg::vl_facet(panel, row = jaspGraphsNg::vl_n("feature", title = "Feature", sort = I(feature_labels))) |>
+    jaspGraphsNg::vl_properties(width = 220L, height = 160L)
+  n_cols <- if (length(feature_labels) <= 1L) 1L else 2L
+  jaspGraphsNg::vl_facet(
+    panel,
+    facet   = jaspGraphsNg::vl_n("feature", title = NULL, sort = I(feature_labels)),
+    columns = n_cols
+  ) |>
     jaspGraphsNg::vl_resolve_scale(x = "independent", y = "independent", color = "shared") |>
     jaspGraphsNg::vl_resolve_legend(color = "shared")
 }
@@ -1190,9 +1276,11 @@
 .ml_plot_cluster_density_feature <- function(values, feature_label, clusters,
                                              width = 420L, height = 280L) {
   df <- .ml_cluster_density_df(matrix(values, ncol = 1L), feature_label, clusters)
+  cl_dom <- .ml_sort_cluster_levels(clusters)
   c_enc <- jaspGraphsNg::vl_n(
     "cluster", title = "Cluster",
-    scale = jaspGraphsNg::jg_discrete_color_scale(unique(df$cluster)),
+    sort   = I(cl_dom),
+    scale  = jaspGraphsNg::jg_discrete_color_scale(cl_dom),
     legend = jaspGraphsNg::vl_legend(title = "Cluster")
   )
   x_enc <- jaspGraphsNg::vl_q("x", title = feature_label, scale = jaspGraphsNg::vl_scale(zero = FALSE))

@@ -1101,20 +1101,23 @@ test_that("Wave 4 P1: visual parity fixes across ML plots (trees, NN, KNN/elbow,
   expect_identical(marks_pl, c("area", "line", "rule"))
   expect_identical(pl_raw$layer[[3L]]$encoding$color$legend$title, "Selection")
 
-  # 4. Decision tree: rounded boxed rect nodes + clipped edges + split threshold labels + zero legend conflict
+  # 4. Decision tree: rounded boxed rect nodes + clipped edges + split threshold labels + Yes/No branch labels + zero legend conflict
   fit_dt <- rpart::rpart(Species ~ Sepal.Length + Petal.Length, data = iris, control = rpart::rpart.control(cp = 0.02))
   s2d <- stats::setNames(c("Sepal.Length", "Petal.Length"), c("Sepal.Length", "Petal.Length"))
   p_dt <- jaspMachineLearningNg:::.ml_plot_decision_tree(fit_dt, s2d, purpose = "classification")
   pdt <- unclass(p_dt)
   marks_dt <- vapply(pdt$layer, function(ly) ly$mark$type %||% as.character(ly$mark)[1L], character(1L))
-  expect_identical(marks_dt, c("rule", "rect", "text"))
+  expect_identical(marks_dt, c("rule", "rect", "text", "text", "text"))
   expect_identical(pdt$layer[[2L]]$encoding$fill$legend$title, "Node")
   expect_identical(pdt$layer[[2L]]$encoding$stroke$legend$title, "Node")
   dt_nodes <- pdt$layer[[2L]]$data$values
   split_labels <- dt_nodes$label[dt_nodes$kind == "Split"]
   expect_true(length(split_labels) >= 2L)
-  expect_true(all(grepl("[<\u2264\u2265>=]", split_labels)))
+  expect_true(all(grepl("[<\u2264]", split_labels)))
+  expect_false(any(grepl("[\u2265>]", split_labels)))
   expect_true(all(grepl("[0-9]", sub("\nn = .*", "", split_labels))))
+  expect_true(all(pdt$layer[[4L]]$data$values$branch == "Yes"))
+  expect_true(all(pdt$layer[[5L]]$data$values$branch == "No"))
 
   # 5. Neural network: clipped edges & non-overlapping label alignments
   w_df <- data.frame(
@@ -1130,9 +1133,20 @@ test_that("Wave 4 P1: visual parity fixes across ML plots (trees, NN, KNN/elbow,
   }))
   expect_true(all(c("center", "right", "left") %in% txt_aligns))
 
-  # 6. Importance bar plot tickCount & Classification RF normalized inc_purity (~[0, 1])
-  p_imp <- jaspMachineLearningNg:::.ml_plot_importance_bars(c("f1", "f2", "f3"), c(0.5, 0.3, 0.2), x_label = "Purity")
+  # 6. Importance bar plot tickCount + nice:6 & Classification RF normalized inc_purity (~[0, 1])
+  p_imp <- jaspMachineLearningNg:::.ml_plot_importance_bars(c("f1", "f2", "f3"), c(0.44, 0.21, 0.15), x_label = "Purity")
   expect_equal(unclass(p_imp)$encoding$x$axis$tickCount, 6L)
+  expect_equal(unclass(p_imp)$encoding$x$scale$nice, 6L)
+
+  # 7. Cluster density single-figure plot: 2x2 facet grid, sorted 1/2/3 legend, no outer 'Feature' title
+  set.seed(123)
+  mat_cd <- matrix(rnorm(60 * 4), nrow = 60, ncol = 4)
+  cl_unsorted <- rep(c(2L, 3L, 1L), each = 20L)
+  p_cd <- jaspMachineLearningNg:::.ml_plot_cluster_densities_single(mat_cd, c("F1", "F2", "F3", "F4"), cl_unsorted)
+  pcd <- unclass(p_cd)
+  expect_equal(pcd$columns, 2L)
+  expect_null(pcd$facet$title)
+  expect_identical(as.character(pcd$spec$layer[[1L]]$encoding$color$sort), c("1", "2", "3"))
 
   res_rf <- jaspNg::jasp_test_run(
     jaspMachineLearningNg::mlClassificationRandomForest,
