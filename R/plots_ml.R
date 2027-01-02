@@ -247,22 +247,39 @@
     c(list(jaspGraphsNg::vl_chart(df) |> jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, point = draw_pts, clip = TRUE)), line_enc)
   )
 
-  # Clean highlighted optimal point (no colliding inline text label)
+  # Clean highlighted optimal point with dedicated legend entry (matches Python NG & Classic)
   if (!is.null(opt_x) && !is.null(opt_y) && is.finite(opt_x) && is.finite(opt_y)) {
+    opt_lbl_chr <- as.character(opt_label)
     opt_df <- data.frame(
       x     = as.numeric(opt_x),
       y     = as.numeric(opt_y),
-      label = as.character(opt_label),
+      label = opt_lbl_chr,
       stringsAsFactors = FALSE
+    )
+    opt_fill_enc <- jaspGraphsNg::vl_n(
+      "label",
+      title  = "Selected",
+      scale  = jaspGraphsNg::vl_scale(domain = as.list(opt_lbl_chr), range = as.list("#DC2626")),
+      legend = if (isTRUE(show_legend)) {
+        jaspGraphsNg::vl_legend(
+          title             = "Selected",
+          symbolOpacity     = 1.0,
+          symbolStrokeColor = "#FFFFFF",
+          symbolStrokeWidth = 1.5
+        )
+      } else {
+        NULL
+      }
     )
     layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(opt_df) |>
       jaspGraphsNg::vl_mark_point(
-        filled = TRUE, size = 105L, color = "#DC2626",
+        filled = TRUE, size = 105L, opacity = 1.0,
         stroke = "#FFFFFF", strokeWidth = 1.5, clip = TRUE
       ) |>
       jaspGraphsNg::vl_encode(
-        x = x_enc,
-        y = y_enc,
+        x    = x_enc,
+        y    = y_enc,
+        fill = opt_fill_enc,
         tooltip = list(
           jaspGraphsNg::vl_tooltip("label:N", title = "Selected"),
           jaspGraphsNg::vl_tooltip("x:Q", title = x_label, format = ".4g"),
@@ -900,7 +917,11 @@
     "bic" = bic_store[match(opt_k, k_range)],
     NULL
   )
-  opt_lbl <- switch(opt_method, "aic" = "Lowest AIC", "bic" = "Lowest BIC", "Optimal K")
+  opt_lbl <- switch(opt_method,
+    "aic" = sprintf("Lowest AIC (K = %d)", as.integer(opt_k)),
+    "bic" = sprintf("Lowest BIC (K = %d)", as.integer(opt_k)),
+    "Optimal K"
+  )
   .ml_plot_optim_curve(
     x_vals       = k_range,
     series_list  = list(WSS = wss_store, AIC = aic_store, BIC = bic_store),
@@ -1038,7 +1059,8 @@
   eig <- tryCatch(eigen(sigma_2x2, symmetric = TRUE), error = function(e) NULL)
   if (is.null(eig) || any(!is.finite(eig$values))) return(NULL)
   theta <- seq(0, 2 * pi, length.out = n_pts)
-  pts <- eig$vectors %*% (sqrt(pmax(eig$values, 1e-8)) * rbind(cos(theta), sin(theta)))
+  chi2_scale <- sqrt(stats::qchisq(0.95, df = 2))
+  pts <- eig$vectors %*% (sqrt(pmax(eig$values, 1e-8)) * chi2_scale * rbind(cos(theta), sin(theta)))
   data.frame(
     x       = as.numeric(pts[1L, ] + mu_pair[1L]),
     y       = as.numeric(pts[2L, ] + mu_pair[2L]),

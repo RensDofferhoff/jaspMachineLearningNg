@@ -1217,6 +1217,32 @@ test_that("Layer 2: Boosting Andrews Curves embeds non-empty inline data, line m
   expect_gt(diff(range(y_seen)), 1.0)
 })
 
+test_that("Wave 9 P1: Elbow plot emits Lowest BIC legend entry and Model-Based ellipse uses 95% chi-square radius", {
+  ns <- asNamespace("jaspMachineLearningNg")
+
+  # 1. Elbow plot optimal K marker encodes fill legend for Lowest BIC
+  el_spec <- ns$.ml_plot_elbow(
+    k_range   = 2:4,
+    wss_store = c(135, 28, 25),
+    aic_store = c(151, 52, 57),
+    bic_store = c(169, 80, 94),
+    opt_k     = 3L,
+    opt_method = "bic"
+  )
+  el_js <- jsonlite::fromJSON(jaspNg::jasp_to_json(el_spec), simplifyVector = FALSE)
+  opt_ly <- el_js$layer[[length(el_js$layer)]]
+  expect_identical(opt_ly$mark$type, "point")
+  expect_identical(opt_ly$encoding$fill$field, "label")
+  expect_identical(opt_ly$encoding$fill$scale$domain[[1L]], "Lowest BIC (K = 3)")
+  expect_identical(opt_ly$encoding$fill$scale$range[[1L]], "#DC2626")
+  expect_identical(opt_ly$encoding$fill$legend$title, "Selected")
+
+  # 2. Model-based clustering ellipse scales semi-axes by sqrt(qchisq(0.95, 2)) ~ 2.4477
+  ell <- ns$.ml_build_ellipse_df(c(0, 0), diag(2), "1", n_pts = 80L)
+  expect_equal(max(abs(ell$x)), sqrt(stats::qchisq(0.95, df = 2)), tolerance = 1e-3)
+  expect_equal(max(abs(ell$y)), sqrt(stats::qchisq(0.95, df = 2)), tolerance = 1e-3)
+})
+
 test_that("Layer 3 (Part 2): zero Rplots.pdf leaks created during full Part 2 run", {
   expect_false(file.exists(file.path(getwd(), "Rplots.pdf")))
   expect_false(file.exists("/home/sp42/jasp-desktop/Rplots.pdf"))
