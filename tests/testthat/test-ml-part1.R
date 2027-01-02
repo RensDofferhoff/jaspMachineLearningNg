@@ -1053,6 +1053,100 @@ test_that("Layer 3: Reusable Part 2 classification plot helpers build valid VL6 
     c("A", "B"), c("A", "B"), matrix(c(18, 2, 3, 17), nrow = 2L, byrow = TRUE)
   )
   expect_s3_class(p_cm, "jasp_vl_spec")
+  cm_raw <- unclass(p_cm)
+  expect_identical(cm_raw$layer[[2L]]$mark$fontWeight, "bold")
+  cm_vals <- cm_raw$layer[[2L]]$data$values
+  expect_true(all(cm_vals$text_color[cm_vals$value >= 17] == "#ffffff"))
+  expect_true(all(cm_vals$text_color[cm_vals$value <= 3] == "#0f172a"))
+})
+
+test_that("Wave 4 P1: visual parity fixes across ML plots (trees, NN, KNN/elbow, lambda, RF purity)", {
+  # 1. Integer discrete x-axis + edge padding + flat-y guard + highlighted optimal point (no colliding text)
+  p_flat <- jaspMachineLearningNg:::.ml_plot_optim_curve(
+    x_vals = 1:6,
+    series_list = list("Validation set" = rep(1.0, 6L), "Training set" = rep(1.0, 6L)),
+    x_label = "Number of Nearest Neighbors",
+    y_label = "Classification Accuracy",
+    opt_x = 1L, opt_y = 1.0, opt_label = "Optimal k",
+    show_points = TRUE, integer_x = TRUE
+  )
+  pf <- unclass(p_flat)
+  line_ly <- pf$layer[[1L]]
+  expect_equal(unlist(line_ly$encoding$x$axis$values), 1:6)
+  x_dom <- as.numeric(unlist(line_ly$encoding$x$scale$domain))
+  y_dom <- as.numeric(unlist(line_ly$encoding$y$scale$domain))
+  expect_lt(x_dom[1L], 1.0)
+  expect_gt(x_dom[2L], 6.0)
+  expect_gte(diff(y_dom), 0.3)
+  expect_true(isTRUE(line_ly$mark$point))
+  # No text layer colliding with curve/border
+  marks_pf <- vapply(pf$layer, function(ly) ly$mark$type %||% as.character(ly$mark)[1L], character(1L))
+  expect_false("text" %in% marks_pf)
+
+  # 2. Elbow plot: integer ticks & no colliding Lowest BIC text
+  p_elb <- jaspMachineLearningNg:::.ml_plot_elbow(
+    k_range = 2:4, wss_store = c(130, 30, 25), aic_store = c(150, 52, 57), bic_store = c(168, 79, 93),
+    opt_k = 3L, opt_method = "bic"
+  )
+  pe <- unclass(p_elb)
+  marks_pe <- vapply(pe$layer, function(ly) ly$mark$type %||% as.character(ly$mark)[1L], character(1L))
+  expect_false("text" %in% marks_pe)
+  expect_equal(unlist(pe$layer[[1L]]$encoding$x$axis$values), 2:4)
+
+  # 3. Regularized lambda: legend-backed vertical rules, zero colliding inline text
+  cv_df <- data.frame(lambda = seq(0.03, 4.5, length.out = 20L), MSE = seq(2.4, 10.2, length.out = 20L), sd = rep(0.6, 20L))
+  p_lam <- jaspMachineLearningNg:::.ml_plot_regularized_lambda(cv_df, lambda_min = 0.03, lambda_1se = 0.25, show_legend = TRUE)
+  pl_raw <- unclass(p_lam)
+  marks_pl <- vapply(pl_raw$layer, function(ly) ly$mark$type %||% as.character(ly$mark)[1L], character(1L))
+  expect_identical(marks_pl, c("area", "line", "rule"))
+  expect_identical(pl_raw$layer[[3L]]$encoding$color$legend$title, "Selection")
+
+  # 4. Decision tree: rounded boxed rect nodes + clipped edges + zero legend conflict
+  fit_dt <- rpart::rpart(Species ~ Sepal.Length + Petal.Length, data = iris, control = rpart::rpart.control(cp = 0.02))
+  s2d <- stats::setNames(c("Sepal.Length", "Petal.Length"), c("Sepal.Length", "Petal.Length"))
+  p_dt <- jaspMachineLearningNg:::.ml_plot_decision_tree(fit_dt, s2d, purpose = "classification")
+  pdt <- unclass(p_dt)
+  marks_dt <- vapply(pdt$layer, function(ly) ly$mark$type %||% as.character(ly$mark)[1L], character(1L))
+  expect_identical(marks_dt, c("rule", "rect", "text"))
+  expect_identical(pdt$layer[[2L]]$encoding$fill$legend$title, "Node")
+  expect_identical(pdt$layer[[2L]]$encoding$stroke$legend$title, "Node")
+
+  # 5. Neural network: clipped edges & non-overlapping label alignments
+  w_df <- data.frame(
+    from_key = c("f1", "f2", "H1_1", "Bias_1"),
+    to_key   = c("H1_1", "H1_1", "A", "H1_1"),
+    weight   = c(0.8, -0.5, 1.2, -0.3),
+    stringsAsFactors = FALSE
+  )
+  p_nn <- jaspMachineLearningNg:::.ml_plot_neural_network(w_df, c("f1", "f2"), c(1L), c("A", "B"))
+  pnn <- unclass(p_nn)
+  txt_aligns <- unlist(lapply(pnn$layer, function(ly) {
+    if (identical(ly$mark$type, "text")) ly$mark$align else NULL
+  }))
+  expect_true(all(c("center", "right", "left") %in% txt_aligns))
+
+  # 6. Importance bar plot tickCount & Classification RF normalized inc_purity (~[0, 1])
+  p_imp <- jaspMachineLearningNg:::.ml_plot_importance_bars(c("f1", "f2", "f3"), c(0.5, 0.3, 0.2), x_label = "Purity")
+  expect_equal(unclass(p_imp)$encoding$x$axis$tickCount, 6L)
+
+  res_rf <- jaspNg::jasp_test_run(
+    jaspMachineLearningNg::mlClassificationRandomForest,
+    iris,
+    list(
+      target = "Species",
+      predictors = list("Sepal.Length", "Sepal.Width", "Petal.Length", "Petal.Width"),
+      modelOptimization = "manual",
+      noOfTrees = 20L,
+      setSeed = TRUE,
+      seed = 42L,
+      featureImportanceTable = TRUE,
+      purityIncreasePlot = TRUE
+    )
+  )
+  fi_tbl <- Filter(function(n) identical(n$type, "table") && identical(n$id, "feature_importance"), res_rf$document$nodes)[[1L]]
+  pur_vals <- vapply(fi_tbl$rows, function(r) as.numeric(r$inc_purity), numeric(1L))
+  expect_equal(sum(pur_vals), 1.0, tolerance = 1e-6)
+  expect_true(all(pur_vals >= 0 & pur_vals <= 1.0))
 })
 
 test_that("Layer 3: zero Rplots.pdf leaks created during full test run", {

@@ -1696,7 +1696,9 @@ mlClassificationKnn <- jaspNg::jasp_analysis(
       y_label     = "Classification Accuracy",
       opt_x       = res$nn,
       opt_y       = res$valid_store[res$nn],
-      opt_label   = "Optimal k"
+      opt_label   = "Optimal k",
+      show_points = length(res$valid_store) <= 25L,
+      integer_x   = TRUE
     )
     report$plot(id = "error_vs_k_plot", title = "Classification Accuracy Plot", spec_or_chart = p_k)
   }
@@ -3084,10 +3086,13 @@ mlClassificationRandomForestOptions <- do.call(jaspNg::jasp_options, c(
         imp_mat <- test_fit$importance
         mda_col <- if ("MeanDecreaseAccuracy" %in% colnames(imp_mat)) "MeanDecreaseAccuracy" else colnames(imp_mat)[ncol(imp_mat) - 1L]
         mdg_col <- if ("MeanDecreaseGini" %in% colnames(imp_mat)) "MeanDecreaseGini" else colnames(imp_mat)[ncol(imp_mat)]
+        mdg_raw <- as.numeric(imp_mat[, mdg_col])
+        mdg_sum <- sum(mdg_raw[is.finite(mdg_raw) & mdg_raw > 0])
+        mdg_norm <- if (is.finite(mdg_sum) && mdg_sum > 0) mdg_raw / mdg_sum else mdg_raw
         vi_df <- data.frame(
           safe_var      = rownames(imp_mat),
           mean_decr_acc = as.numeric(imp_mat[, mda_col]),
-          inc_purity    = as.numeric(imp_mat[, mdg_col]),
+          inc_purity    = mdg_norm,
           stringsAsFactors = FALSE
         )
         vi_df <- vi_df[order(vi_df$inc_purity, decreasing = TRUE), , drop = FALSE]

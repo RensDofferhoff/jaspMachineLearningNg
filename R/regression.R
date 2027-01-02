@@ -1001,7 +1001,9 @@ mlRegressionKnn <- jaspNg::jasp_analysis(
       y_label     = "Mean Squared Error",
       opt_x       = res$nn,
       opt_y       = res$valid_store[res$nn],
-      opt_label   = "Optimal k"
+      opt_label   = "Optimal k",
+      show_points = length(res$valid_store) <= 25L,
+      integer_x   = TRUE
     )
     report$plot(id = "error_vs_k_plot", title = "Mean Squared Error Plot", spec_or_chart = p_k)
   }

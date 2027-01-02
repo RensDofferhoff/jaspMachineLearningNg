@@ -97,7 +97,7 @@
     jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
-# ── 3. Multi-Series Optimization / Curve Plot (via jg_curve_with_bands) ───────
+# ── 3. Multi-Series Optimization / Curve Plot ─────────────────────────────────
 
 .ml_plot_optim_curve <- function(x_vals, series_list,
                                  x_label, y_label,
@@ -105,6 +105,8 @@
                                  opt_label = "Optimal",
                                  series_title = "Set",
                                  show_legend = TRUE,
+                                 show_points = NULL,
+                                 integer_x = FALSE,
                                  zero_rule = FALSE,
                                  ribbon_df = NULL,
                                  width = 440L, height = 320L) {
@@ -114,47 +116,168 @@
     xv <- if (length(x_vals) == length(yv)) as.numeric(x_vals) else seq_along(yv)
     ok <- is.finite(xv) & is.finite(yv)
     if (!any(ok)) return(NULL)
-    data.frame(x = xv[ok], y = yv[ok], series = rep(s_names[i], sum(ok)), stringsAsFactors = FALSE)
+    data.frame(
+      x        = xv[ok],
+      y        = yv[ok],
+      series   = rep(s_names[i], sum(ok)),
+      pt_order = seq_len(sum(ok)),
+      stringsAsFactors = FALSE
+    )
   })
   df <- do.call(rbind, Filter(Negate(is.null), parts))
+  if (is.null(df) || nrow(df) == 0L) {
+    df <- data.frame(x = 0, y = 0, series = s_names[1L] %||% "Series", pt_order = 1L, stringsAsFactors = FALSE)
+  }
   dom_series <- unique(df$series)
   multi <- length(dom_series) > 1L
 
-  ci_lo <- NULL; ci_hi <- NULL
+  has_ribbon <- FALSE
   if (!is.null(ribbon_df) && nrow(ribbon_df) > 0L) {
     key_df <- paste(df$series, df$x, sep = "\x1f")
     key_rb <- paste(ribbon_df$series, ribbon_df$x, sep = "\x1f")
     mi <- match(key_df, key_rb)
     df$ymin <- ifelse(!is.na(mi), as.numeric(ribbon_df$ymin[mi]), NA_real_)
     df$ymax <- ifelse(!is.na(mi), as.numeric(ribbon_df$ymax[mi]), NA_real_)
-    if (any(is.finite(df$ymin) & is.finite(df$ymax))) {
-      ci_lo <- "ymin"; ci_hi <- "ymax"
+    has_ribbon <- any(is.finite(df$ymin) & is.finite(df$ymax))
+  }
+
+  # Integer discrete x-axis (e.g. KNN k, KMeans K, boosting trees) with edge padding so markers never clip
+  x_lo <- min(df$x, na.rm = TRUE)
+  x_hi <- max(df$x, na.rm = TRUE)
+  if (!is.null(opt_x) && is.finite(opt_x)) {
+    x_lo <- min(x_lo, as.numeric(opt_x))
+    x_hi <- max(x_hi, as.numeric(opt_x))
+  }
+  if (isTRUE(integer_x)) {
+    i_lo <- as.integer(floor(x_lo))
+    i_hi <- as.integer(ceiling(x_hi))
+    span_i <- max(0L, i_hi - i_lo)
+    if (span_i <= 15L) {
+      x_ax <- jaspGraphsNg::vl_axis(values = I(as.list(seq.int(i_lo, i_hi))), format = "d", tickMinStep = 1L)
+      pad_x <- if (span_i > 0L) 0.35 else 0.5
+      x_sc <- jaspGraphsNg::vl_scale(domain = c(i_lo - pad_x, i_hi + pad_x), zero = FALSE, nice = FALSE)
+    } else {
+      x_ax <- jaspGraphsNg::vl_axis(tickMinStep = 1L)
+      pad_x <- max(0.35, 0.02 * as.numeric(span_i))
+      x_sc <- jaspGraphsNg::vl_scale(domain = c(x_lo - pad_x, x_hi + pad_x), zero = FALSE, nice = FALSE)
     }
+  } else {
+    x_ax <- NULL
+    x_sc <- jaspGraphsNg::vl_scale(zero = FALSE)
   }
 
-  pts_df <- NULL
-  if (!is.null(opt_x) && !is.null(opt_y) && is.finite(opt_x) && is.finite(opt_y)) {
-    pts_df <- data.frame(x = as.numeric(opt_x), y = as.numeric(opt_y), label = as.character(opt_label), stringsAsFactors = FALSE)
-  } else if (length(unique(df$x)) <= 5L) {
-    pts_df <- df[, intersect(c("x", "y", if (multi) "series"), names(df)), drop = FALSE]
+  # Flat y-range guard (prevents degenerate single-tick y-axis e.g. flat accuracy = 1.0)
+  all_y <- df$y
+  if (has_ribbon) all_y <- c(all_y, df$ymin, df$ymax)
+  if (isTRUE(zero_rule)) all_y <- c(all_y, 0.0)
+  if (!is.null(opt_y) && is.finite(opt_y)) all_y <- c(all_y, as.numeric(opt_y))
+  all_y <- all_y[is.finite(all_y)]
+  y_lo_v <- if (length(all_y) > 0L) min(all_y) else 0.0
+  y_hi_v <- if (length(all_y) > 0L) max(all_y) else 1.0
+  if ((y_hi_v - y_lo_v) < 1e-9) {
+    if (y_lo_v >= 0.0 && y_lo_v <= 1.0) {
+      dom_lo <- if (y_lo_v >= 0.6) max(0.0, round(y_lo_v - 0.4, 2)) else max(0.0, y_lo_v - 0.2)
+      dom_hi <- if (y_hi_v >= 0.95) min(1.05, y_hi_v + 0.05) else min(1.0, y_hi_v + 0.2)
+      y_sc <- jaspGraphsNg::vl_scale(domain = c(dom_lo, dom_hi), zero = FALSE, nice = FALSE)
+    } else {
+      pad_y <- max(0.5, 0.1 * abs(y_lo_v))
+      y_sc <- jaspGraphsNg::vl_scale(domain = c(y_lo_v - pad_y, y_hi_v + pad_y), zero = FALSE)
+    }
+  } else {
+    y_sc <- jaspGraphsNg::vl_scale(zero = FALSE)
   }
 
-  jaspGraphsNg::jg_curve_with_bands(
-    df          = df,
-    x           = "x",
-    y           = "y",
-    group       = if (multi) "series" else NULL,
-    ci_lower    = ci_lo,
-    ci_upper    = ci_hi,
-    hlines      = if (isTRUE(zero_rule)) 0 else NULL,
-    points_df   = pts_df,
-    x_label     = x_label,
-    y_label     = y_label,
-    group_label = series_title,
-    group_order = if (multi) dom_series else NULL,
-    width       = width,
-    height      = height
+  x_enc <- if (!is.null(x_ax)) {
+    jaspGraphsNg::vl_q("x", title = x_label, scale = x_sc, axis = x_ax)
+  } else {
+    jaspGraphsNg::vl_q("x", title = x_label, scale = x_sc)
+  }
+  y_enc <- jaspGraphsNg::vl_q("y", title = y_label, scale = y_sc)
+
+  c_enc <- if (multi) {
+    jaspGraphsNg::vl_n(
+      "series",
+      title  = series_title,
+      sort   = I(dom_series),
+      scale  = jaspGraphsNg::jg_discrete_color_scale(dom_series),
+      legend = if (isTRUE(show_legend)) jaspGraphsNg::vl_legend(title = series_title) else NULL
+    )
+  } else {
+    NULL
+  }
+
+  layers <- list()
+
+  if (has_ribbon) {
+    rb_df <- df[is.finite(df$ymin) & is.finite(df$ymax), , drop = FALSE]
+    rb_enc <- list(
+      x  = x_enc,
+      y  = jaspGraphsNg::vl_q("ymin", title = y_label, scale = y_sc),
+      y2 = jaspGraphsNg::vl_field("ymax")
+    )
+    if (multi) rb_enc$color <- c_enc
+    layers[[length(layers) + 1L]] <- do.call(
+      jaspGraphsNg::vl_encode,
+      c(list(jaspGraphsNg::vl_chart(rb_df) |> jaspGraphsNg::vl_mark_area(opacity = 0.22, clip = TRUE)), rb_enc)
+    )
+  }
+
+  if (isTRUE(zero_rule)) {
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(data.frame(y0 = 0.0)) |>
+      jaspGraphsNg::vl_mark_rule(strokeDash = c(5, 4), strokeWidth = 1.2, opacity = 0.65, clip = TRUE) |>
+      jaspGraphsNg::vl_encode(y = jaspGraphsNg::vl_q("y0", title = y_label, scale = y_sc))
+  }
+
+  draw_pts <- if (!is.null(show_points)) {
+    isTRUE(show_points)
+  } else {
+    isTRUE(integer_x) && length(unique(df$x)) <= 25L
+  }
+  tt <- c(
+    if (multi) list(jaspGraphsNg::vl_tooltip("series:N", title = series_title)),
+    list(
+      jaspGraphsNg::vl_tooltip("x:Q", title = x_label, format = ".4g"),
+      jaspGraphsNg::vl_tooltip("y:Q", title = y_label, format = ".4g")
+    )
   )
+  line_enc <- list(x = x_enc, y = y_enc, order = jaspGraphsNg::vl_q("pt_order"), tooltip = tt)
+  if (multi) line_enc$color <- c_enc
+  layers[[length(layers) + 1L]] <- do.call(
+    jaspGraphsNg::vl_encode,
+    c(list(jaspGraphsNg::vl_chart(df) |> jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, point = draw_pts, clip = TRUE)), line_enc)
+  )
+
+  # Clean highlighted optimal point (no colliding inline text label)
+  if (!is.null(opt_x) && !is.null(opt_y) && is.finite(opt_x) && is.finite(opt_y)) {
+    opt_df <- data.frame(
+      x     = as.numeric(opt_x),
+      y     = as.numeric(opt_y),
+      label = as.character(opt_label),
+      stringsAsFactors = FALSE
+    )
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(opt_df) |>
+      jaspGraphsNg::vl_mark_point(
+        filled = TRUE, size = 105L, color = "#DC2626",
+        stroke = "#FFFFFF", strokeWidth = 1.5, clip = TRUE
+      ) |>
+      jaspGraphsNg::vl_encode(
+        x = x_enc,
+        y = y_enc,
+        tooltip = list(
+          jaspGraphsNg::vl_tooltip("label:N", title = "Selected"),
+          jaspGraphsNg::vl_tooltip("x:Q", title = x_label, format = ".4g"),
+          jaspGraphsNg::vl_tooltip("y:Q", title = y_label, format = ".4g")
+        )
+      )
+  }
+
+  chart <- if (length(layers) == 1L) layers[[1L]] else jaspGraphsNg::vl_layer(layers)
+  if (multi && length(layers) > 1L) {
+    chart <- chart |>
+      jaspGraphsNg::vl_resolve_scale(color = "shared") |>
+      jaspGraphsNg::vl_resolve_legend(color = "shared")
+  }
+  jaspGraphsNg::vl_properties(chart, width = as.integer(width), height = as.integer(height))
 }
 
 # ── 4. Boosting OOB Improvement Plot (with LOESS smooth) ──────────────────────
@@ -173,7 +296,8 @@
   .ml_plot_optim_curve(
     x_vals = trees, series_list = series_list,
     x_label = "Number of Trees", y_label = y_label,
-    series_title = "Series", show_legend = TRUE, zero_rule = TRUE,
+    series_title = "Series", show_legend = TRUE,
+    show_points = length(trees) <= 10L, integer_x = TRUE, zero_rule = TRUE,
     width = width, height = height
   )
 }
@@ -194,7 +318,7 @@
     jaspGraphsNg::vl_mark_bar(clip = TRUE) |>
     jaspGraphsNg::vl_encode(
       y = jaspGraphsNg::vl_n("variable", title = NULL, sort = I(variables)),
-      x = jaspGraphsNg::vl_q("score", title = x_label),
+      x = jaspGraphsNg::vl_q("score", title = x_label, axis = jaspGraphsNg::vl_axis(tickCount = 6L)),
       tooltip = list(
         jaspGraphsNg::vl_tooltip("variable:N", title = "Feature"),
         jaspGraphsNg::vl_tooltip("score:Q", title = x_label, format = ".3f")
@@ -253,32 +377,79 @@
                                         show_legend = TRUE,
                                         width = 500L, height = 320L) {
   df <- data.frame(
-    lambda = as.numeric(cv_df$lambda),
-    mse    = as.numeric(cv_df$MSE),
-    ymin   = as.numeric(cv_df$MSE - cv_df$sd),
-    ymax   = as.numeric(cv_df$MSE + cv_df$sd),
+    lambda   = as.numeric(cv_df$lambda),
+    mse      = as.numeric(cv_df$MSE),
+    ymin     = as.numeric(cv_df$MSE - cv_df$sd),
+    ymax     = as.numeric(cv_df$MSE + cv_df$sd),
+    pt_order = seq_len(nrow(cv_df)),
     stringsAsFactors = FALSE
   )
+  ok <- is.finite(df$lambda) & is.finite(df$mse)
+  df <- df[ok, , drop = FALSE]
+  df$ymin <- ifelse(is.finite(df$ymin), df$ymin, df$mse)
+  df$ymax <- ifelse(is.finite(df$ymax), df$ymax, df$mse)
+
+  x_enc <- jaspGraphsNg::vl_q("lambda", title = "\u03BB", scale = jaspGraphsNg::vl_scale(zero = FALSE))
+  y_sc  <- jaspGraphsNg::vl_scale(zero = FALSE)
+
+  ribbon_layer <- jaspGraphsNg::vl_chart(df) |>
+    jaspGraphsNg::vl_mark_area(opacity = 0.22, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x  = x_enc,
+      y  = jaspGraphsNg::vl_q("ymin", title = "Cross-Validated MSE", scale = y_sc),
+      y2 = jaspGraphsNg::vl_field("ymax")
+    )
+  line_layer <- jaspGraphsNg::vl_chart(df) |>
+    jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x     = x_enc,
+      y     = jaspGraphsNg::vl_q("mse", title = "Cross-Validated MSE", scale = y_sc),
+      order = jaspGraphsNg::vl_q("pt_order"),
+      tooltip = list(
+        jaspGraphsNg::vl_tooltip("lambda:Q", title = "\u03BB", format = ".4g"),
+        jaspGraphsNg::vl_tooltip("mse:Q", title = "CV MSE", format = ".4f"),
+        jaspGraphsNg::vl_tooltip("ymin:Q", title = "Lower", format = ".4f"),
+        jaspGraphsNg::vl_tooltip("ymax:Q", title = "Upper", format = ".4f")
+      )
+    )
+
+  sel_order <- c("Min. CV MSE", "\u03BB 1 SE")
   vlines_df <- data.frame(
-    x     = c(as.numeric(lambda_min), as.numeric(lambda_1se)),
-    label = if (isTRUE(show_legend)) c("Min. CV MSE", "\u03BB 1 SE") else c("", ""),
+    x         = c(as.numeric(lambda_min), as.numeric(lambda_1se)),
+    selection = sel_order,
     stringsAsFactors = FALSE
   )
-  jaspGraphsNg::jg_curve_with_bands(
-    df       = df,
-    x        = "lambda",
-    y        = "mse",
-    ci_lower = "ymin",
-    ci_upper = "ymax",
-    vlines   = vlines_df,
-    x_label  = "\u03BB",
-    y_label  = "Cross-Validated MSE",
-    width    = width,
-    height   = height
-  )
+  vlines_df <- vlines_df[is.finite(vlines_df$x), , drop = FALSE]
+
+  layers <- list(ribbon_layer, line_layer)
+  if (nrow(vlines_df) > 0L) {
+    sel_dom <- unique(vlines_df$selection)
+    rule_layer <- jaspGraphsNg::vl_chart(vlines_df) |>
+      jaspGraphsNg::vl_mark_rule(strokeDash = c(5, 4), strokeWidth = 1.6, clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x     = jaspGraphsNg::vl_q("x", title = "\u03BB", scale = jaspGraphsNg::vl_scale(zero = FALSE)),
+        color = jaspGraphsNg::vl_n(
+          "selection",
+          title  = "Selection",
+          sort   = I(sel_dom),
+          scale  = jaspGraphsNg::jg_discrete_color_scale(sel_dom, custom_colors = c("#E69F00", "#0072B2")[seq_along(sel_dom)]),
+          legend = if (isTRUE(show_legend)) jaspGraphsNg::vl_legend(title = "Selection") else NULL
+        ),
+        tooltip = list(
+          jaspGraphsNg::vl_tooltip("selection:N", title = "Selection"),
+          jaspGraphsNg::vl_tooltip("x:Q", title = "\u03BB", format = ".4g")
+        )
+      )
+    layers[[length(layers) + 1L]] <- rule_layer
+  }
+
+  jaspGraphsNg::vl_layer(layers) |>
+    jaspGraphsNg::vl_resolve_scale(color = "shared") |>
+    jaspGraphsNg::vl_resolve_legend(color = "shared") |>
+    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
-# ── 8. Decision Tree Node-Edge Diagram (via jg_node_edge_graph) ──────────────
+# ── 8. Decision Tree Boxed Node-Edge Diagram (clipped edges, zero overlap) ───
 
 .ml_extract_rpart_layout <- function(fit, safe_to_display, purpose = "regression") {
   fr <- fit$frame
@@ -307,33 +478,47 @@
 
   raw_labs <- tryCatch(stats::labels(fit, minlength = 0L), error = function(e) rep("", nrow(fr)))
   decoded_labs <- jaspNg::jasp_decode_aliases(as.character(raw_labs), alias_map = safe_to_display)
-  trim_rule <- function(txt) {
+  trim_rule <- function(txt, max_ch = 20L) {
     if (is.na(txt) || !nzchar(txt)) return("")
-    if (nchar(txt) > 26L) paste0(substr(txt, 1L, 23L), "...") else txt
+    txt <- gsub("([<>]=?|==)\\s*", " \\1 ", trimws(txt))
+    txt <- gsub("\\s+", " ", txt)
+    if (nchar(txt) > max_ch) paste0(substr(txt, 1L, max_ch - 3L), "...") else txt
   }
 
   ylevels <- attr(fit, "ylevels")
-  node_labels <- vapply(seq_len(nrow(fr)), function(i) {
+  node_labels <- character(nrow(fr))
+  tt_labels   <- character(nrow(fr))
+  for (i in seq_len(nrow(fr))) {
+    n_i <- as.integer(fr$n[i])
     if (is_leaf[i]) {
       pred_lbl <- if (identical(purpose, "classification") && !is.null(ylevels)) {
         as.character(ylevels[as.integer(fr$yval[i])])
       } else {
         format(signif(as.numeric(fr$yval[i]), 3L))
       }
-      sprintf("%s (n=%d)", pred_lbl, as.integer(fr$n[i]))
+      top_line <- if (nchar(pred_lbl) > 18L) paste0(substr(pred_lbl, 1L, 15L), "...") else pred_lbl
+      node_labels[i] <- sprintf("%s\nn = %d", top_line, n_i)
+      tt_labels[i]   <- sprintf("%s (n=%d)", pred_lbl, n_i)
     } else {
+      # Use left child's decoded split rule when available so split boxes show e.g. "f4 < 0.12"
+      left_idx <- match(2L * node_ids[i], node_ids)
+      rule_txt <- if (!is.na(left_idx) && nzchar(decoded_labs[left_idx])) decoded_labs[left_idx] else ""
       sv <- as.character(fr$var[i])
-      sprintf("%s (n=%d)", unname(safe_to_display[[sv]] %||% sv), as.integer(fr$n[i]))
+      disp_v <- unname(safe_to_display[[sv]] %||% sv)
+      top_line <- if (nzchar(rule_txt)) trim_rule(rule_txt, 20L) else trim_rule(disp_v, 18L)
+      node_labels[i] <- sprintf("%s\nn = %d", top_line, n_i)
+      tt_labels[i]   <- if (nzchar(rule_txt)) sprintf("%s (n=%d)", rule_txt, n_i) else sprintf("%s (n=%d)", disp_v, n_i)
     }
-  }, character(1L), USE.NAMES = FALSE)
+  }
 
   nodes_df <- data.frame(
-    id     = as.character(node_ids),
-    x      = unname(x_pos[as.character(node_ids)]),
-    y      = as.numeric(max_depth - depth),
-    label  = node_labels,
-    type   = factor(ifelse(is_leaf, "Leaf", "Split"), levels = c("Split", "Leaf")),
-    n      = as.integer(fr$n),
+    id       = as.character(node_ids),
+    x        = unname(x_pos[as.character(node_ids)]),
+    y        = as.numeric(max_depth - depth),
+    label    = node_labels,
+    tt_label = tt_labels,
+    type     = factor(ifelse(is_leaf, "Leaf", "Split"), levels = c("Split", "Leaf")),
+    n        = as.integer(fr$n),
     stringsAsFactors = FALSE
   )
 
@@ -359,22 +544,101 @@
                                    width = 600L, height = 420L) {
   lay <- .ml_extract_rpart_layout(fit, safe_to_display, purpose = purpose)
   if (is.null(lay) || nrow(lay$nodes) < 2L) return(NULL)
-  x_pad <- max(0.6, 0.12 * lay$n_leaves)
-  jaspGraphsNg::jg_node_edge_graph(
-    nodes_df   = lay$nodes,
-    edges_df   = lay$edges,
-    directed   = FALSE,
-    node_label = "label",
-    node_group = "type",
-    edge_label = if (nrow(lay$edges) <= 30L) "rule" else NULL,
-    x_domain   = c(min(lay$nodes$x) - x_pad, max(lay$nodes$x) + x_pad),
-    y_domain   = c(-0.5, lay$max_depth + 0.5),
-    width      = width,
-    height     = height
-  )
+
+  nd <- lay$nodes
+  max_line_ch <- max(vapply(strsplit(nd$label, "\n", fixed = TRUE), function(parts) max(nchar(parts)), integer(1L)), 10L)
+  eff_w <- as.integer(max(width, min(860L, as.integer(max(125, max_line_ch * 8.5) * max(2L, lay$n_leaves)))))
+  eff_h <- as.integer(max(300L, min(620L, as.integer(105L * (lay$max_depth + 1L)))))
+
+  x_dom <- c(min(nd$x) - 0.6, max(nd$x) + 0.6)
+  y_dom <- c(-0.45, max(1.0, lay$max_depth) + 0.45)
+  x_span <- diff(x_dom)
+  px_per_x <- as.numeric(eff_w) / max(1e-6, x_span)
+  box_hy <- 0.24
+
+  box_hx <- vapply(strsplit(nd$label, "\n", fixed = TRUE), function(parts) {
+    longest <- max(nchar(parts))
+    desired_px <- max(68.0, longest * 6.8 + 18.0)
+    min(0.43, 0.5 * desired_px / max(1.0, px_per_x))
+  }, numeric(1L))
+
+  nd$x1 <- nd$x - box_hx
+  nd$x2 <- nd$x + box_hx
+  nd$y1 <- nd$y - box_hy
+  nd$y2 <- nd$y + box_hy
+  nd$kind <- as.character(nd$type)
+
+  x_sc <- jaspGraphsNg::vl_scale(domain = x_dom, zero = FALSE, nice = FALSE)
+  y_sc <- jaspGraphsNg::vl_scale(domain = y_dom, zero = FALSE, nice = FALSE)
+  kind_ord <- c("Split", "Leaf")
+
+  layers <- list()
+  if (nrow(lay$edges) > 0L) {
+    idx_f <- match(lay$edges$from, nd$id)
+    idx_t <- match(lay$edges$to, nd$id)
+    ok_e <- !is.na(idx_f) & !is.na(idx_t)
+    if (any(ok_e)) {
+      edf <- data.frame(
+        x  = nd$x[idx_f[ok_e]],
+        y  = nd$y[idx_f[ok_e]] - box_hy,
+        x2 = nd$x[idx_t[ok_e]],
+        y2 = nd$y[idx_t[ok_e]] + box_hy,
+        stringsAsFactors = FALSE
+      )
+      layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(edf) |>
+        jaspGraphsNg::vl_mark_rule(strokeWidth = 1.5, opacity = 0.75, clip = TRUE) |>
+        jaspGraphsNg::vl_encode(
+          x  = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+          y  = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+          x2 = jaspGraphsNg::vl_field("x2"),
+          y2 = jaspGraphsNg::vl_field("y2")
+        )
+    }
+  }
+
+  layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(nd) |>
+    jaspGraphsNg::vl_mark_rect(cornerRadius = 6L, strokeWidth = 1.4, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x      = jaspGraphsNg::vl_q("x1", axis = NULL, scale = x_sc),
+      x2     = jaspGraphsNg::vl_field("x2"),
+      y      = jaspGraphsNg::vl_q("y1", axis = NULL, scale = y_sc),
+      y2     = jaspGraphsNg::vl_field("y2"),
+      fill   = jaspGraphsNg::vl_n(
+        "kind", title = "Node", sort = I(kind_ord),
+        scale  = jaspGraphsNg::vl_scale(domain = I(as.list(kind_ord)), range = I(list("#DBEAFE", "#FEF3C7"))),
+        legend = jaspGraphsNg::vl_legend(title = "Node")
+      ),
+      stroke = jaspGraphsNg::vl_n(
+        "kind", title = "Node", sort = I(kind_ord),
+        scale  = jaspGraphsNg::vl_scale(domain = I(as.list(kind_ord)), range = I(list("#1D4ED8", "#D97706"))),
+        legend = jaspGraphsNg::vl_legend(title = "Node")
+      ),
+      tooltip = list(
+        jaspGraphsNg::vl_tooltip("tt_label:N", title = "Rule / Prediction"),
+        jaspGraphsNg::vl_tooltip("kind:N", title = "Node"),
+        jaspGraphsNg::vl_tooltip("n:Q", title = "Samples", format = "d")
+      )
+    )
+
+  layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(nd) |>
+    jaspGraphsNg::vl_mark_text(
+      fontSize = 10L, fontWeight = "bold",
+      align = "center", baseline = "middle", lineBreak = "\n",
+      color = "#0F172A", clip = TRUE
+    ) |>
+    jaspGraphsNg::vl_encode(
+      x    = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+      y    = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+      text = jaspGraphsNg::vl_text("label")
+    )
+
+  jaspGraphsNg::vl_layer(layers) |>
+    jaspGraphsNg::vl_resolve_scale(fill = "shared", stroke = "shared") |>
+    jaspGraphsNg::vl_resolve_legend(fill = "shared", stroke = "shared") |>
+    jaspGraphsNg::vl_properties(width = eff_w, height = eff_h)
 }
 
-# ── 9. Neural Network Structure Diagram (via jg_node_edge_graph) ──────────────
+# ── 9. Neural Network Structure Diagram (clipped edges, zero label overlap) ──
 
 .ml_plot_neural_network <- function(weights_df, input_labels, structure, output_labels,
                                     width = 600L, height = 440L) {
@@ -385,7 +649,7 @@
       id    = as.character(ids),
       label = as.character(labels),
       x     = rep(as.numeric(layer_idx), k),
-      y     = as.numeric(if (k == 1L) 0.5 else seq(0.85, 0.15, length.out = k)),
+      y     = as.numeric(if (k == 1L) 0.5 else seq(0.84, 0.14, length.out = k)),
       Layer = rep(layer_type, k),
       stringsAsFactors = FALSE
     )
@@ -410,33 +674,148 @@
     )
   )
   nodes_df <- do.call(rbind, node_rows)
-  nodes_df$Layer <- factor(nodes_df$Layer, levels = c("Input", "Hidden", "Output", "Bias"))
+  layer_ord <- c("Input", "Hidden", "Output", "Bias")
+  layer_cols <- c("#E69F00", "#0284C7", "#009E73", "#D97706")
 
-  edges_df <- if (!is.null(weights_df) && nrow(weights_df) > 0L) {
+  x_dom <- c(-0.65, L + 1.65)
+  y_dom <- c(0.0, 1.18)
+  x_span <- diff(x_dom)
+  y_span <- diff(y_dom)
+  w_px <- as.numeric(width)
+  h_px <- as.numeric(height)
+  x_sc <- jaspGraphsNg::vl_scale(domain = x_dom, zero = FALSE, nice = FALSE)
+  y_sc <- jaspGraphsNg::vl_scale(domain = y_dom, zero = FALSE, nice = FALSE)
+
+  layers <- list()
+
+  # Clipped weighted directed edges stopping cleanly at node circle rims
+  if (!is.null(weights_df) && nrow(weights_df) > 0L) {
     ok <- is.finite(weights_df$weight)
-    data.frame(
-      from   = as.character(weights_df$from_key[ok]),
-      to     = as.character(weights_df$to_key[ok]),
-      weight = as.numeric(weights_df$weight[ok]),
-      stringsAsFactors = FALSE
-    )
-  } else {
-    data.frame(from = character(0), to = character(0), weight = numeric(0), stringsAsFactors = FALSE)
+    ef <- as.character(weights_df$from_key[ok])
+    et <- as.character(weights_df$to_key[ok])
+    ew <- as.numeric(weights_df$weight[ok])
+    i_f <- match(ef, nodes_df$id)
+    i_t <- match(et, nodes_df$id)
+    eok <- !is.na(i_f) & !is.na(i_t) & (i_f != i_t)
+    if (any(eok)) {
+      i_f <- i_f[eok]; i_t <- i_t[eok]; ew <- ew[eok]
+      x1 <- nodes_df$x[i_f]; y1 <- nodes_df$y[i_f]
+      x2 <- nodes_df$x[i_t]; y2 <- nodes_df$y[i_t]
+      r_start <- ifelse(nodes_df$Layer[i_f] == "Hidden", 15.5, 10.5)
+      r_end   <- ifelse(nodes_df$Layer[i_t] == "Hidden", 17.5, 12.5)
+
+      dx_px <- (x2 - x1) / x_span * w_px
+      dy_px <- -(y2 - y1) / y_span * h_px
+      len_px <- sqrt(dx_px^2 + dy_px^2)
+      can_clip <- len_px > (r_start + r_end + 4.0)
+      f0 <- ifelse(can_clip, r_start / len_px, 0.0)
+      f1 <- ifelse(can_clip, 1.0 - (r_end / len_px), 1.0)
+
+      ex1 <- x1 + f0 * (x2 - x1); ey1 <- y1 + f0 * (y2 - y1)
+      ex2 <- x1 + f1 * (x2 - x1); ey2 <- y1 + f1 * (y2 - y1)
+
+      edf <- data.frame(
+        from       = nodes_df$label[i_f],
+        to         = nodes_df$label[i_t],
+        x1         = ex1, y1 = ey1, x2 = ex2, y2 = ey2,
+        weight     = ew,
+        abs_weight = pmax(abs(ew), 1e-6),
+        edge_sign  = ifelse(ew < 0, "Negative", "Positive"),
+        stringsAsFactors = FALSE
+      )
+      sign_ord <- c("Positive", "Negative")
+      sign_sc <- jaspGraphsNg::vl_scale(domain = I(as.list(sign_ord)), range = I(list("#0072B2", "#D55E00")))
+      layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(edf) |>
+        jaspGraphsNg::vl_mark_rule(opacity = 0.72, clip = TRUE) |>
+        jaspGraphsNg::vl_encode(
+          x           = jaspGraphsNg::vl_q("x1", axis = NULL, scale = x_sc),
+          x2          = jaspGraphsNg::vl_field("x2"),
+          y           = jaspGraphsNg::vl_q("y1", axis = NULL, scale = y_sc),
+          y2          = jaspGraphsNg::vl_field("y2"),
+          strokeWidth = jaspGraphsNg::vl_q("abs_weight", scale = jaspGraphsNg::vl_scale(range = c(0.8, 3.6)), legend = NULL),
+          color       = jaspGraphsNg::vl_n("edge_sign", title = "Edge Sign", sort = I(sign_ord),
+                                           scale = sign_sc, legend = jaspGraphsNg::vl_legend(title = "Edge Sign")),
+          tooltip     = list(
+            jaspGraphsNg::vl_tooltip("from:N", title = "From"),
+            jaspGraphsNg::vl_tooltip("to:N", title = "To"),
+            jaspGraphsNg::vl_tooltip("weight:Q", title = "Weight", format = ".3f"),
+            jaspGraphsNg::vl_tooltip("edge_sign:N", title = "Sign")
+          )
+        )
+    }
   }
 
-  jaspGraphsNg::jg_node_edge_graph(
-    nodes_df    = nodes_df,
-    edges_df    = edges_df,
-    directed    = TRUE,
-    node_label  = "label",
-    node_group  = "Layer",
-    edge_weight = if (nrow(edges_df) > 0L) "weight" else NULL,
-    edge_sign   = nrow(edges_df) > 0L,
-    x_domain    = c(-0.4, L + 1.45),
-    y_domain    = c(0.0, 1.15),
-    width       = width,
-    height      = height
+  layer_sc <- jaspGraphsNg::vl_scale(domain = I(as.list(layer_ord)), range = I(as.list(layer_cols)))
+  fill_enc <- jaspGraphsNg::vl_n("Layer", title = "Layer", sort = I(layer_ord),
+                                 scale = layer_sc, legend = jaspGraphsNg::vl_legend(title = "Layer"))
+  node_tt <- list(
+    jaspGraphsNg::vl_tooltip("label:N", title = "Node"),
+    jaspGraphsNg::vl_tooltip("Layer:N", title = "Layer")
   )
+
+  non_hid <- nodes_df[nodes_df$Layer != "Hidden", , drop = FALSE]
+  hid_df  <- nodes_df[nodes_df$Layer == "Hidden", , drop = FALSE]
+  in_df   <- nodes_df[nodes_df$Layer == "Input",  , drop = FALSE]
+  out_df  <- nodes_df[nodes_df$Layer == "Output", , drop = FALSE]
+  bias_df <- nodes_df[nodes_df$Layer == "Bias",   , drop = FALSE]
+
+  if (nrow(non_hid) > 0L) {
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(non_hid) |>
+      jaspGraphsNg::vl_mark_circle(size = 250L, stroke = "#FFFFFF", strokeWidth = 1.2, clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+        y = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+        fill = fill_enc, tooltip = node_tt
+      )
+  }
+  if (nrow(hid_df) > 0L) {
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(hid_df) |>
+      jaspGraphsNg::vl_mark_circle(size = 680L, stroke = "#FFFFFF", strokeWidth = 1.4, clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+        y = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+        fill = fill_enc, tooltip = node_tt
+      )
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(hid_df) |>
+      jaspGraphsNg::vl_mark_text(fontSize = 9.5, fontWeight = "bold", align = "center", baseline = "middle", color = "#FFFFFF", clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+        y = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+        text = jaspGraphsNg::vl_text("label")
+      )
+  }
+  if (nrow(in_df) > 0L) {
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(in_df) |>
+      jaspGraphsNg::vl_mark_text(align = "right", dx = -14L, baseline = "middle", fontSize = 10.5, fontWeight = "bold", clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+        y = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+        text = jaspGraphsNg::vl_text("label")
+      )
+  }
+  if (nrow(out_df) > 0L) {
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(out_df) |>
+      jaspGraphsNg::vl_mark_text(align = "left", dx = 14L, baseline = "middle", fontSize = 10.5, fontWeight = "bold", clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+        y = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+        text = jaspGraphsNg::vl_text("label")
+      )
+  }
+  if (nrow(bias_df) > 0L) {
+    layers[[length(layers) + 1L]] <- jaspGraphsNg::vl_chart(bias_df) |>
+      jaspGraphsNg::vl_mark_text(align = "center", dy = -14L, fontSize = 10L, fontWeight = "bold", clip = TRUE) |>
+      jaspGraphsNg::vl_encode(
+        x = jaspGraphsNg::vl_q("x", axis = NULL, scale = x_sc),
+        y = jaspGraphsNg::vl_q("y", axis = NULL, scale = y_sc),
+        text = jaspGraphsNg::vl_text("label")
+      )
+  }
+
+  jaspGraphsNg::vl_layer(layers) |>
+    jaspGraphsNg::vl_resolve_scale(color = "independent", fill = "shared") |>
+    jaspGraphsNg::vl_resolve_legend(color = "independent", fill = "shared") |>
+    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
 # ── 10. Clustering Elbow Plot (WSS, AIC, BIC + optimal K) ─────────────────────
@@ -460,6 +839,8 @@
     opt_label    = opt_lbl,
     series_title = "Criterion",
     show_legend  = TRUE,
+    show_points  = TRUE,
+    integer_x    = TRUE,
     width        = width,
     height       = height
   )
@@ -996,25 +1377,85 @@
   jaspGraphsNg::vl_properties(chart, width = as.integer(width), height = as.integer(height))
 }
 
-# ── 20. Confusion Matrix Heatmap (via jg_heatmap) ─────────────────────────────
+# ── 20. Confusion Matrix Heatmap (high-contrast adaptive bold cell labels) ───
 
 .ml_plot_confusion_heatmap <- function(row_labels, col_labels, counts_matrix,
                                        value_label = "Count", value_format = ".0f",
                                        x_label = "Predicted", y_label = "Observed",
                                        width = 400L, height = 340L) {
+  r_labels <- as.character(row_labels)
+  c_labels <- as.character(col_labels)
+  nr <- length(r_labels)
+  nc <- length(c_labels)
   mat <- if (is.matrix(counts_matrix) || is.table(counts_matrix)) {
     matrix(as.numeric(counts_matrix), nrow = nrow(counts_matrix), ncol = ncol(counts_matrix))
   } else {
-    as.numeric(counts_matrix)
+    matrix(as.numeric(counts_matrix), nrow = nr, ncol = nc, byrow = TRUE)
   }
   max_v <- max(as.numeric(mat), na.rm = TRUE)
   if (!is.finite(max_v) || max_v <= 0) max_v <- 1
-  jaspGraphsNg::jg_heatmap(
-    row_labels = as.character(row_labels), col_labels = as.character(col_labels),
-    values = mat, value_label = value_label, x_label = x_label, y_label = y_label,
-    annotate = TRUE, value_format = value_format, color_scheme = "blues",
-    domain = c(0, max_v), width = as.integer(width), height = as.integer(height)
+
+  fmt_val <- function(v) {
+    if (!is.finite(v)) return("")
+    if (identical(value_format, ".0f")) return(sprintf("%.0f", v))
+    if (identical(value_format, ".2f")) return(sprintf("%.2f", v))
+    if (identical(value_format, ".1%")) return(sprintf("%.1f%%", v * 100))
+    sprintf("%g", v)
+  }
+
+  n_tot <- nr * nc
+  row_v <- character(n_tot); col_v <- character(n_tot)
+  val_v <- numeric(n_tot);   txt_v <- character(n_tot)
+  tc_v  <- character(n_tot)
+  k <- 1L
+  for (ri in seq_len(nr)) {
+    for (ci in seq_len(nc)) {
+      v <- mat[ri, ci]
+      row_v[k] <- r_labels[ri]
+      col_v[k] <- c_labels[ci]
+      val_v[k] <- if (is.finite(v)) v else NA_real_
+      txt_v[k] <- fmt_val(v)
+      rel <- if (is.finite(v)) v / max_v else 0.0
+      # Adaptive contrast: pure white bold over medium-dark/dark blue (>= 45% of scale), deep slate over pale tiles
+      tc_v[k] <- if (rel >= 0.45) "#ffffff" else "#0f172a"
+      k <- k + 1L
+    }
+  }
+  df <- data.frame(
+    row = row_v, col = col_v, value = val_v, text = txt_v, text_color = tc_v,
+    stringsAsFactors = FALSE
   )
+
+  x_enc <- jaspGraphsNg::vl_n("col", title = x_label, sort = I(c_labels))
+  y_enc <- jaspGraphsNg::vl_n("row", title = y_label, sort = I(r_labels))
+
+  tiles <- jaspGraphsNg::vl_chart(df) |>
+    jaspGraphsNg::vl_mark_rect(clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x     = x_enc,
+      y     = y_enc,
+      color = jaspGraphsNg::vl_q("value", title = value_label,
+                                 scale = jaspGraphsNg::vl_scale(scheme = "blues", domain = c(0, max_v))),
+      tooltip = list(
+        jaspGraphsNg::vl_tooltip("row:N", title = y_label),
+        jaspGraphsNg::vl_tooltip("col:N", title = x_label),
+        jaspGraphsNg::vl_tooltip("value:Q", title = value_label, format = value_format)
+      )
+    )
+
+  font_sz <- if (max(nr, nc) <= 6L) 14L else if (max(nr, nc) <= 10L) 12L else 10L
+  labels <- jaspGraphsNg::vl_chart(df) |>
+    jaspGraphsNg::vl_mark_text(baseline = "middle", fontSize = font_sz, fontWeight = "bold", clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x     = x_enc,
+      y     = y_enc,
+      text  = jaspGraphsNg::vl_text("text"),
+      color = jaspGraphsNg::vl_field("text_color", type = "nominal", scale = NULL, legend = NULL)
+    )
+
+  jaspGraphsNg::vl_layer(list(tiles, labels)) |>
+    jaspGraphsNg::vl_resolve_scale(color = "independent") |>
+    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
 }
 
 # ── 21. Linear Discriminant Matrix Plot ───────────────────────────────────────
